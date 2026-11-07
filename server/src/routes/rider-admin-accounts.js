@@ -75,7 +75,17 @@ export function registerRiderAdminAccounts(router,{upload,ensureRidersTable,form
     const history=(await c.query(`SELECT * FROM (${riderHistory}) history ORDER BY assigned_at ASC NULLS FIRST,record_id`,[rider.id])).rows;
     const distinct=new Map(history.map(r=>[Number(r.order_id),r]));
     const orders=[...distinct.values()];
-    const active=(await c.query("SELECT id,status FROM orders WHERE rider_id=$1 AND status NOT IN ('Delivered','Cancelled') ORDER BY id DESC",[rider.id])).rows;
+    const active=(await c.query(`SELECT id,status,customer_name,location,customer_latitude,customer_longitude,
+        driver_latitude,driver_longitude,driver_location_updated_at
+      FROM orders WHERE rider_id=$1 AND status NOT IN ('Delivered','Cancelled') ORDER BY id DESC`,[rider.id])).rows.map(order=>({
+        id:Number(order.id), orderCode: `ORD-${String(order.id).padStart(3,'0')}`, status:order.status,
+        customerName:order.customer_name||'Customer', location:order.location||'',
+        customerLatitude:order.customer_latitude==null?null:Number(order.customer_latitude),
+        customerLongitude:order.customer_longitude==null?null:Number(order.customer_longitude),
+        driverLatitude:order.driver_latitude==null?null:Number(order.driver_latitude),
+        driverLongitude:order.driver_longitude==null?null:Number(order.driver_longitude),
+        driverLocationUpdatedAt:order.driver_location_updated_at||null,
+      }));
     return {body:{rider:formatRiderRow(rider),statistics:{total:orders.length,active:active.length,completed:orders.filter(o=>o.status==='Delivered').length,
       failed:orders.filter(o=>/failed/i.test(o.status)).length},currentAssignments:active}};
   }));

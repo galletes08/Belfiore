@@ -774,6 +774,7 @@ export default function CheckoutSection({ items, total, formatPrice, onOrderPlac
             {form.paymentMethod === 'ONLINE' && <p className="mt-2 text-xs text-[#5e6f65]">Online checkout temporarily reserves your plants and lettuce packs while payment is pending. Unpaid reservations are automatically released when they expire.</p>}
           </fieldset>
 
+          <p className="text-sm leading-6 text-[#5e6f65]">Refund requests must be submitted from My Orders within 24 hours of confirmed delivery. Requests are subject to review and approval. Requests submitted on time remain valid for review after the deadline.</p>
           <button
             className="w-full rounded-full border border-[#0b7a3c] bg-[#0b7a3c] py-3 text-xs uppercase tracking-[0.35em] text-white transition hover:bg-[#0d6a35] disabled:cursor-not-allowed disabled:border-[#95a29b] disabled:bg-[#95a29b]"
             type="submit"

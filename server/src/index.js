@@ -13,6 +13,7 @@ import reportsRoutes from './routes/reports.js';
 import locationRoutes from './routes/locations.js';
 import logsRoutes from './routes/logs.js';
 import ordersRoutes from './routes/orders.js';
+import {ensureRefundSchema} from './routes/refunds.js';
 import notificationRoutes from './routes/notifications.js';
 import { reconcileNotifications } from './utils/notifications.js';
 import { syncCourierOrders } from './utils/courierTracking.js';
@@ -88,6 +89,8 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: err.message || 'Internal server error' });
 });
 
+// Install delivery capture before any rider/courier writes or background jobs.
+await ensureRefundSchema();
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });

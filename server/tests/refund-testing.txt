@@ -1,0 +1,92 @@
+BELFIORE RETURN / REFUND WORKFLOW - TEST REPORT
+Date: November 7, 2026 (Asia/Manila)
+
+RESULT
+26 tests passed; 0 failed; 0 skipped.
+Production build passed. JavaScript syntax and git whitespace checks passed.
+
+FOLLOW-UP: ACTIVE CUSTOMER PAGE INTEGRATION
+The application /orders route uses src/components/Signup/Order.jsx.
+The initial refund panel was attached to an unused alternative orders page.
+Fixed the active page to render the panel outside collapsed order details.
+The Return / Refund tab now includes delivered orders and every stored refund
+request, including Under Review, Completed partial refunds and Rejected.
+Added a route-wiring regression and rendered the live page's refund section.
+Follow-up checks: 6 passed, 0 failed, 0 skipped; production build passed.
+
+HOW IT WAS TESTED
+1. Started a temporary PostgreSQL 18 cluster on 127.0.0.1:55437.
+   This was separate from the configured application database.
+2. Selected that cluster through INVENTORY_TEST_DATABASE_URL.
+3. The integration test created a randomly named refund_test_* schema,
+   applied the real database schema and migrations, and started Express
+   on a temporary localhost port with the real order/refund routes.
+4. Created dummy delivered orders and used signed test tokens for the
+   customer, admin, rider and staff roles. No real payment API was called.
+5. Sent HTTP requests to the real routes and asserted response codes,
+   persisted database state, customer-visible updates and access controls.
+6. Rendered the actual React refund component using Vite SSR to check
+   stage-specific customer/admin controls and progress labels.
+7. Removed test photo files, dropped the test schema and closed Express.
+   Stopped the temporary PostgreSQL server after verification.
+
+SCENARIOS CHECKED
+- Exactly 24 elapsed hours, including the deadline boundary and midnight.
+- Expired initial submissions blocked; on-time requests remain reviewable.
+- Owner/admin conversation and continued communication after the window.
+- Unauthorized customer/staff/rider access blocked.
+- Return approval requires address, recipient, contact, packaging,
+  shipping responsibility and a future return deadline.
+- Customer submits tracking/drop-off details; expired return deadlines
+  require an admin extension while messages remain available.
+- Return receipt and inspection are separate; customer lookup reflects
+  the admin receipt confirmation immediately in stored order data.
+- Inspection rejection requires an explanation and returned-item next steps.
+- GCash, Maya and bank account validation and submission.
+- Payment details unavailable before inspection or an approved return waiver.
+- Admin verification uses the current account-details version; account
+  changes blocked while a transfer is processing.
+- Failed transfers reopen verification/correction; no automatic payout retry.
+- Completion requires successful-transfer confirmation, reference and proof.
+- Proof is served only to the order owner/admin with no-store caching;
+  riders, staff, another customer and anonymous callers cannot access it.
+- Driver order payload does not expose refund/account details.
+- Full refunds become Refunded; partial refunds retain Paid and deduct the
+  completed refund from net sales. Order remains Delivered.
+- Duplicate requests/completions and concurrent submissions are blocked.
+- Actual photo decoding rejects disguised or unsupported image files.
+- Re-running the workflow migration preserves completed records.
+- Related order-display, report, dashboard and manual-delivery regressions.
+
+REPEAT THE AUTOMATED CHECKS (PowerShell, repository root)
+Use a dedicated disposable test database; do not select the live database.
+
+$env:INVENTORY_TEST_DATABASE_URL = '<dedicated PostgreSQL test database URL>'
+node --test server/tests/refunds.test.js server/tests/refund-ui.test.js server/tests/reports.test.js server/tests/order-display.test.js server/tests/dashboard.test.js server/tests/manual-delivery.test.js
+npm.cmd run build
+
+The selected database user needs permission to create/drop a test schema.
+If INVENTORY_TEST_DATABASE_URL is absent, integration tests are skipped.
+
+MANUAL UI WALKTHROUGH
+1. Restart backend so migration 024 and the new workflow routes load.
+2. Customer: use a new paid/delivered TEST order; submit a concern from
+   My Orders within 24 hours; exchange messages with the admin.
+3. Admin: Order Management > Refund Requests > View Details > Overview.
+   Approve return and provide all return instructions plus deadline.
+4. Customer: read the numbered instructions and submit tracking/drop-off.
+5. Admin: Confirm return received. Customer sees receipt date and status.
+6. Admin: inspect, enter final amount/findings and approve inspection.
+   For rejection, include next steps for the returned item.
+7. Customer: submit a TEST GCash/Maya/bank receiving account.
+8. Admin: verify the account details, then begin processing.
+9. In a test environment, use a clearly labelled dummy transaction and
+   proof to simulate completion. Never mark a live refund paid until the
+   actual transfer is confirmed successful.
+10. Customer: check Refund Successful, amount, reference, date and proof.
+
+VERIFICATION LIMITS
+UI checks rendered the real React components; no live browser clickthrough
+was performed. Real GCash/Maya/bank payouts and physical return shipping
+were not exercised. Transfers remain manual; the app records verification
+and completion rather than sending money itself.

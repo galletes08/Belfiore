@@ -431,6 +431,36 @@ export async function apiCancelCustomerOrder(id, reason) {
   return data;
 }
 
+export async function apiRequestRefund(id, payload) {
+  const res = await fetch(`${API_URL}/api/orders/${id}/refund`, {method:'POST',headers:getCustomerAuthHeader(),body:payload});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Unable to submit refund request');
+  notifyOperationsChanged();
+  return data;
+}
+
+export async function apiReviewRefund(id, payload) {
+  const multipart=payload instanceof FormData;
+  const res = await fetch(`${API_URL}/api/admin/orders/${id}/refund`, {method:'POST',headers:{...getAuthHeader(),...(multipart?{}:{'Content-Type':'application/json'})},body:multipart?payload:JSON.stringify(payload)});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Unable to update refund');
+  notifyOperationsChanged();
+  return data;
+}
+
+export async function apiRefundAction(id,payload) {
+  const res=await fetch(`${API_URL}/api/orders/${id}/refund/actions`,{method:'POST',headers:{...getCustomerAuthHeader(),'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const data=await res.json();
+  if(!res.ok)throw new Error(data.error||'Unable to update refund');
+  notifyOperationsChanged();return data;
+}
+
+export async function apiRefundProof(id,admin=false) {
+  const res=await fetch(`${API_URL}/api/orders/${id}/refund/proof`,{headers:admin?getAuthHeader():getCustomerAuthHeader(),cache:'no-store'});
+  if(!res.ok)throw new Error('Unable to load payment proof');
+  return res.blob();
+}
+
 export async function apiLocationCountries() {
   const res = await fetch(`${API_URL}/api/location/countries`);
   const data = await res.json().catch(() => ([]));

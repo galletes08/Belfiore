@@ -108,7 +108,7 @@ router.get('/api/admin/customers/:id/details',safe(async(req,res)=>{
   const row=await customerOf(idOf(req.params.id));
   const stats=(await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='Delivered')::int AS delivered,
     COUNT(*) FILTER(WHERE status='Cancelled')::int AS cancelled,COUNT(*) FILTER(WHERE status NOT IN ('Delivered','Cancelled'))::int AS pending,
-    COALESCE(SUM(total_amount) FILTER(WHERE status='Delivered' AND payment_status='Paid'),0)::float AS spent
+    COALESCE(SUM(total_amount-COALESCE((to_jsonb(orders)->>'refunded_amount')::numeric,0)) FILTER(WHERE status='Delivered' AND payment_status='Paid'),0)::float AS spent
     FROM orders WHERE LOWER(gmail)=LOWER($1)`,[row.email])).rows[0];
   const contact=(await pool.query("SELECT COALESCE(to_jsonb(u)->>'phone',to_jsonb(u)->>'mobile_num',to_jsonb(u)->>'mobile_number') AS phone FROM users u WHERE id=$1",[row.id])).rows[0];
   const seen=new Set();

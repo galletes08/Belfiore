@@ -3,7 +3,7 @@
 export const REPORT_NOTES = [
   'Sales and orders use the order-creation cohort in Philippine Time, evaluated using current statuses; this is not a cash-collection or historical status-as-of report.',
   'Recognized sales require Delivered and Paid, plus COD Collected/Remitted or a recorded verified online payment ID and paid timestamp. Cancelled, unpaid, failed, refund-pending and refunded orders are excluded. Orders are counted once, not payment events.',
-  'Sales include the stored order total, including recorded delivery fees. Product revenue uses historical order-item line totals and excludes delivery fees. Recorded selling prices already include batch pricing; pre-discount gross sales, separate original-price discounts and actual refund amounts are unavailable. Net eligible sales excludes orders currently marked Refund Pending or Refunded; it is not a refund cash-flow report or profit.',
+  'Sales include stored order totals and delivery fees, less completed partial refunds recorded by the refund workflow. Product revenue uses historical item line totals before partial refunds and excludes delivery fees; refund amounts are not allocated per item. Recorded selling prices include batch pricing. Pre-discount gross sales, separate discounts and complete historical refund totals are unavailable. Refund Pending and fully Refunded orders are excluded; this is not a refund cash-flow report or profit.',
   'Inventory availability and alerts are current snapshots. Movements and confirmed disposals use their backend recording timestamps. Stock Out excludes sale allocations and disposal. Historical physical stock is unavailable because dispatch and legacy physical-stock history are incomplete; allocations are not subtracted again. Recorded fulfilled quantities use known delivery completion timestamps only; unavailable cells and undated orders must not be interpreted as zero fulfillment.',
   'Completed deliveries use recorded courier Delivered transitions or rider assignment completed_at, never mutable updated_at. Delivered orders without a reliable completion timestamp are excluded from completion-period metrics and shown separately for the creation cohort. Shipment tables and status/method breakdowns use the creation cohort. Failed/returned statuses and actual dispatch timestamps are not reliably recorded; delivery duration is unavailable.',
   'Legacy missing product types, tags and codes remain Unknown/Unavailable; current product prices or tags never replace historical sales snapshots. Exports include every matching row, independent of table pagination.'
@@ -40,6 +40,7 @@ export function reportFilters(query = {}, now = new Date()) {
   return {preset,from,to,tab,pages,monthly:(Date.parse(to)-Date.parse(from))/86400000>62};
 }
 
+export const netOrderAmount = `(o.total_amount - COALESCE((to_jsonb(o)->>'refunded_amount')::numeric,0))`;
 export const eligible = `o.status='Delivered' AND o.payment_status='Paid' AND
   ((o.payment_method='COD' AND o.cod_status IN ('Collected','Remitted')) OR
    (o.payment_method='ONLINE' AND o.paymongo_paid_at IS NOT NULL AND NULLIF(o.paymongo_payment_id,'') IS NOT NULL))`;
@@ -68,7 +69,7 @@ export const bestProductsSql = `SELECT ROW_NUMBER() OVER(ORDER BY quantity DESC,
  ) ranked ORDER BY rank`;
 
 export function salesSeriesSql(monthly) {
-  return `SELECT TO_CHAR(DATE_TRUNC('${monthly?"month":"day"}',o.created_at AT TIME ZONE 'Asia/Manila'),'${monthly?"YYYY-MM":"YYYY-MM-DD"}') AS date, SUM(o.total_amount)::float8 AS revenue FROM orders o WHERE ${cohort} AND ${eligible} GROUP BY 1 ORDER BY 1`;
+  return `SELECT TO_CHAR(DATE_TRUNC('${monthly?"month":"day"}',o.created_at AT TIME ZONE 'Asia/Manila'),'${monthly?"YYYY-MM":"YYYY-MM-DD"}') AS date, SUM(${netOrderAmount})::float8 AS revenue FROM orders o WHERE ${cohort} AND ${eligible} GROUP BY 1 ORDER BY 1`;
 }
 
 export async function loadReport(client, f, allRows=false) {
@@ -84,7 +85,7 @@ export async function loadReport(client, f, allRows=false) {
   };
   const summary=(await query(`${deliveryCTE} SELECT
     (SELECT COUNT(*)::int FROM orders o WHERE ${cohort}) AS orders,
-    (SELECT COALESCE(SUM(o.total_amount),0)::float8 FROM orders o WHERE ${cohort} AND ${eligible}) AS sales,
+    (SELECT COALESCE(SUM(${netOrderAmount}),0)::float8 FROM orders o WHERE ${cohort} AND ${eligible}) AS sales,
     (SELECT COUNT(*)::int FROM orders o WHERE ${cohort} AND ${eligible}) AS transactions,
     (SELECT COUNT(*)::int FROM orders o JOIN completion c ON c.order_id=o.id WHERE o.status='Delivered'
       AND c.completed_at>=($1::date::timestamp AT TIME ZONE 'Asia/Manila') AND c.completed_at<(($2::date+1)::timestamp AT TIME ZONE 'Asia/Manila')) AS completed,

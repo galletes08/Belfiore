@@ -2,7 +2,7 @@ import {supplyProduct} from '../utils/supplies.js';
 import {Router} from 'express';
 import {pool} from '../config/db.js';
 import {verifyRequestToken} from '../utils/auth.js';
-import {reportFilters,eligible,cohort,bestProductsSql,salesSeriesSql,REPORT_NOTES} from '../utils/reports.js';
+import {reportFilters,eligible,cohort,bestProductsSql,salesSeriesSql,REPORT_NOTES,netOrderAmount} from '../utils/reports.js';
 import {readHarvest} from '../utils/harvest.js';
 import {inventoryAttention} from '../../../src/utils/inventoryAttention.js';
 
@@ -29,7 +29,7 @@ router.get('/api/admin/dashboard',async(req,res)=>{
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query("SET LOCAL statement_timeout='30s'");
     const totals=(await client.query(`SELECT COUNT(*)::int AS monthly_orders,
-      COALESCE(SUM(o.total_amount) FILTER(WHERE ${eligible}),0)::float8 AS monthly_sales,
+      COALESCE(SUM(${netOrderAmount}) FILTER(WHERE ${eligible}),0)::float8 AS monthly_sales,
       COUNT(*) FILTER(WHERE ${eligible})::int AS qualifying_orders FROM orders o WHERE ${cohort}`,[current.from,current.to])).rows[0];
     const salesData=(await client.query(salesSeriesSql(chart.period==='year'),[chart.from,chart.to])).rows;
     const topProducts=(await client.query(`${bestProductsSql} LIMIT 5`,[chart.from,chart.to])).rows.map(p=>({...p,rank:Number(p.rank),quantity:Number(p.quantity),revenue:Number(p.revenue)}));

@@ -1,4 +1,6 @@
 import {staffEvent} from '../utils/staffPermissions.js';
+import {createRefundRouter,ensureRefundSchema} from './refunds.js';
+import {refundDeadline} from '../utils/refunds.js';
 import {riderManagementSelect,riderAvailability} from '../utils/riderManagement.js';
 import {ORDER_STATUSES} from '../../../shared/orderStatus.js';
 import {attachOrderPreparation} from '../utils/orderPreparation.js';
@@ -48,6 +50,8 @@ const LOGISTICS_COURIERS = ['J&T Express', 'LBC'];
 const BASE_ORDER_SELECT = `
   SELECT
     o.id,
+    o.delivered_at,
+    (SELECT to_jsonb(refund)-'payment_proof' || jsonb_build_object('has_payment_proof',refund.payment_proof IS NOT NULL) FROM order_refunds refund WHERE refund.order_id=o.id) AS refund,
     o.customer_name,
     o.gmail,
     o.mobile_num,
@@ -179,6 +183,9 @@ function formatOrderRow(row, options = {}) {
 
   return {
     id: Number(row.id),
+    deliveredAt: row.delivered_at || null,
+    refundDeadline: refundDeadline(row.delivered_at),
+    refund: options.hideRefund ? null : row.refund || null,
     orderCode: `ORD-${String(row.id).padStart(3, '0')}`,
     customerName: row.customer_name,
     gmail: row.gmail || '',
@@ -222,6 +229,7 @@ function formatOrderRow(row, options = {}) {
     shippingStatus: row.shipping_status || 'To be confirmed',
     parcelWeightKg: row.parcel_weight_kg == null ? null : Number(row.parcel_weight_kg),
     totalAmount: Number(row.total_amount || 0),
+    refundedAmount: Number(row.refund?.status==='Completed' ? row.refund.amount : 0),
     itemCount: Number(row.item_count || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.status_updated_at || row.created_at,
@@ -308,6 +316,7 @@ async function ensureOrderAdminColumns() {
     );
   }
   await ensureOrdersAdminColumnsPromise;
+  await ensureRefundSchema();
 }
 
 async function fetchOrderById(orderId, options = {}) {
@@ -1045,6 +1054,9 @@ export async function updateOrderHandler(req,res) {
     if (req.body?.paymentStatus && !paymentStatus) {
       return res.status(400).json({ error: 'Valid payment status is required' });
     }
+    if (['Refund Pending','Refunded'].includes(paymentStatus)) {
+      return res.status(400).json({error:'Use the dedicated refund review and completion workflow.'});
+    }
     if (riderId !== null && (!Number.isInteger(riderId) || riderId <= 0)) {
       return res.status(400).json({ error: 'Valid rider is required' });
     }
@@ -1190,6 +1202,7 @@ export async function updateOrderHandler(req,res) {
       SET
         status = $2,
         payment_status = CASE
+          WHEN EXISTS (SELECT 1 FROM order_refunds f WHERE f.order_id=orders.id AND f.status IN ('Refund Pending','Completed')) THEN payment_status
           WHEN $16::boolean THEN payment_status
           WHEN payment_method = 'ONLINE' THEN payment_status
           WHEN payment_method = 'COD'
@@ -1306,7 +1319,7 @@ router.get('/api/driver/orders/:token', async (req, res) => {
       return res.status(404).json({ error: 'Driver order link is invalid or expired' });
     }
 
-    res.json(formatOrderRow(result.rows[0]));
+    res.json(formatOrderRow(result.rows[0],{hideRefund:true}));
   } catch (error) {
     res.status(500).json({ error: error.message || 'Failed to load driver order' });
   }
@@ -1398,7 +1411,7 @@ router.patch('/api/driver/orders/:token', deliveryProofUpload.single('proof'), a
       return res.status(404).json({ error: 'Driver order link is invalid or expired' });
     }
 
-    const updatedOrder = await fetchOrderById(result.rows[0].id);
+    const updatedOrder = await fetchOrderById(result.rows[0].id,{hideRefund:true});
     res.json(updatedOrder);
   } catch (error) {
     res.status(500).json({ error: error.message || 'Failed to update driver order' });
@@ -1433,4 +1446,5 @@ router.get('/api/orders/:id/logistics-updates',async(req,res)=>{
   }catch(error){res.status(error.status||500).json({error:error.status?'Authentication required':'Carrier updates are temporarily unavailable.'});}
 });
 
+router.use(createRefundRouter({ensureOrders:ensureOrderAdminColumns,fetchOrder:fetchOrderById}));
 export default router;

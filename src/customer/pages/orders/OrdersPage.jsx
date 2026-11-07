@@ -1,4 +1,5 @@
 import {OPERATIONS_EVENT,OPERATIONS_STORAGE_KEY} from '../../../utils/operationsSync';
+import RefundPanel from '../../../components/RefundPanel';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiCancelCustomerOrder, apiCustomerOrders, apiCustomerRiderLocation, getImageUrl } from '../../../api/client';
@@ -74,7 +75,8 @@ export default function OrdersPage() {
 
       if(loadingOrders)return;
       loadingOrders=true;
-      setStatus('loading');
+      // Keep the refund form mounted during background polling.
+      setStatus(current=>current==='success'?'success':'loading');
       try {
         const data = await apiCustomerOrders(orderIds);
         const liveOrders = await Promise.all((Array.isArray(data) ? data : []).map(async (order) => {
@@ -242,6 +244,7 @@ export default function OrdersPage() {
                   </div>
                 </div>
 
+                <RefundPanel order={order} onUpdated={updated=>setOrders(current=>current.map(item=>item.id===updated.id?updated:item))}/>
                 {order.deliveryProofUrl ? (
                   <div className="mt-5 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-4">
                     <p className="text-sm font-semibold text-[#0f4d2e]">Proof of delivery</p>

@@ -1,4 +1,5 @@
 import {OPERATIONS_EVENT,OPERATIONS_STORAGE_KEY} from '../../utils/operationsSync';
+import OrderReturnRefund,{isReturnRefundOrder} from './OrderReturnRefund';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { CircleCheckBig, Clock3, MapPinned, Package, ReceiptText, Search, Truck, X } from 'lucide-react';
@@ -47,7 +48,7 @@ function matchesPurchaseStatus(order, tab) {
   if (tab === 'to-ship') return ['Pending', 'Preparing'].includes(orderStatus) && ['Paid', 'Pending'].includes(paymentStatus);
   if (tab === 'to-receive') return ['Packed', 'In Transit', 'Out for Delivery'].includes(trackingStatus) || orderStatus === 'Out for Delivery';
   if (tab === 'completed') return orderStatus === 'Delivered';
-  if (tab === 'refund') return ['Refund Pending', 'Refunded'].includes(paymentStatus) || ['Cancellation Requested', 'Refunded', 'Returned'].includes(orderStatus);
+  if (tab === 'refund') return isReturnRefundOrder(order);
   return orderStatus === 'Cancelled';
 }
 function formatPhp(amount) {
@@ -414,6 +415,7 @@ export default function Order() {
               <p className="mt-1 text-sm leading-6 text-[#5e6f65] md:text-base">
                 Find and sort your purchases by payment, shipping, delivery, and refund status.
               </p>
+              <p className="mt-2 text-sm text-[#5e6f65]">For a delivered order, open Return / Refund to submit a concern within 24 hours, message the admin, and track your return and refund.</p>
             </div>
           </section>
 
@@ -516,6 +518,7 @@ export default function Order() {
                     </div>
                   </div>
 
+                  <OrderReturnRefund order={order} onUpdated={updated=>setOrders(current=>current.map(item=>item.id===updated.id?updated:item))}/>
                   <div className="mt-3 flex min-w-0 items-center gap-3">
                     {orderItems[0] && <><img src={resolveItemImage(orderItems[0])||'/product-placeholder.svg'} alt="" className="h-14 w-14 shrink-0 rounded-lg object-cover"/><div className="min-w-0 flex-1"><p className="line-clamp-2 text-sm font-semibold">{orderItems[0].productName}</p><p className="text-xs text-slate-500">{orderItems.reduce((n,item)=>n+Number(item.qty),0)} items{orderItems.length>1?' across '+orderItems.length+' lines':''}</p></div></>}
                     <button type="button" aria-expanded={expandedOrder===order.id} aria-controls={'purchase-details-'+order.id} onClick={()=>{setExpandedOrder(expandedOrder===order.id?null:order.id);setMapOrder(null);}} className="min-h-11 shrink-0 rounded-lg border border-emerald-200 px-3 text-sm font-semibold text-emerald-900 focus-visible:outline-2">{expandedOrder===order.id?'Hide Details':'View Details'}</button>

@@ -1,4 +1,5 @@
 import {SummaryCard} from './WorkspacePrimitives';
+import RefundPanel from '../components/RefundPanel';
 import {OPERATIONS_EVENT,OPERATIONS_STORAGE_KEY} from '../utils/operationsSync';
 import { useEffect, useMemo, useState } from 'react';
 import { ShoppingBag, AlertTriangle, Truck, CheckCircle, Search } from 'lucide-react';
@@ -17,6 +18,7 @@ const STATUS_FILTERS = [
   { key: 'Preparing', label: 'Preparing' },
   { key: 'Out for Delivery', label: 'Out for Delivery' },
   { key: 'Cancellation Requested', label: 'Cancel Requests' },
+  { key: 'Refund Requests', label: 'Refund Requests' },
   { key: 'Cancelled', label: 'Cancelled' },
   { key: 'Delivered', label: 'Delivered' },
 ];
@@ -151,12 +153,15 @@ export default function AdminOrders() {
     const next = { All: orders.length };
     for (const filter of STATUS_FILTERS) {
       if (filter.key === 'All') continue;
-      next[filter.key] = orders.filter((order) => order.status === filter.key).length;
+      next[filter.key] = orders.filter((order) => filter.key==='Refund Requests'
+        ? ['Under Review','Refund Pending'].includes(order.refund?.status) : order.status === filter.key).length;
     }
     return next;
   }, [orders]);
 
-  const filteredOrders = useMemo(() => filterOrders(orders,{search,status:activeFilter,fromDate,toDate}),[orders,search,activeFilter,fromDate,toDate]);
+  const filteredOrders = useMemo(() => filterOrders(activeFilter==='Refund Requests'
+    ? orders.filter(order=>['Under Review','Refund Pending'].includes(order.refund?.status)) : orders,
+    {search,status:activeFilter==='Refund Requests'?'All':activeFilter,fromDate,toDate}),[orders,search,activeFilter,fromDate,toDate]);
   const summary=orderSummary(orders);
   const pages=Math.max(1,Math.ceil(filteredOrders.length/20));
   useEffect(()=>{setPage(1);},[search,activeFilter,fromDate,toDate]);
@@ -323,6 +328,7 @@ export default function AdminOrders() {
       {selectedOrder && <OrderDetailsDrawer key={selectedOrder.id + drawerTab} order={selectedOrder} initialTab={drawerTab} onClose={closeEditor}
         busy={saving || Boolean(confirmingOrderId) || Boolean(remittingOrderId)} error={error}
         onConfirm={handleConfirmOrder} confirming={confirmingOrderId===selectedOrder.id} onRemit={handleConfirmCodRemittance} remitting={remittingOrderId===selectedOrder.id}
+        overviewContent={<RefundPanel admin order={selectedOrder} onUpdated={updated=>{setSelectedOrder(updated);setOrders(current=>current.map(item=>item.id===updated.id?updated:item));}}/>}
         backLabel={location.state?.customerReturn?'Back to Customer Management':'Back to Inventory History'}
         backToHistory={location.state?.customerReturn ? ()=>{if(JSON.stringify(form)!==JSON.stringify(orderForm(selectedOrder))&&!window.confirm('Discard unsaved order changes?'))return;navigate('/admin/customers',{state:{customerReturn:location.state.customerReturn}});} : location.state?.inventoryHistory ? ()=>{if(JSON.stringify(form)!==JSON.stringify(orderForm(selectedOrder))&&!window.confirm('Discard unsaved changes and return to Inventory History?'))return;navigate('/admin/inventory',{state:{inventoryHistory:location.state.inventoryHistory}});} : undefined}>
               <form onSubmit={handleSave} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">

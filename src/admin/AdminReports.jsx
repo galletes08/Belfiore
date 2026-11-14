@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {Download,RefreshCw} from 'lucide-react';
+import ReportsOverview from './ReportsOverview';
 import NotificationBell from './NotificationBell';
 import {apiAdminReport,apiExportReport} from '../api/client';
 
@@ -56,14 +57,14 @@ export default function AdminReports() {
     try{await apiExportReport(filters,format);}catch(err){setError(err.message);}finally{setExporting('');}
   }
   const s=report?.summary;
-  return <div className="mx-auto min-w-0 max-w-7xl space-y-4">
+  return <div className="reports-page mx-auto min-w-0 max-w-[1600px] space-y-5">
     <header>
       <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">Analytics &amp; Reporting</p>
       <div className="mt-1 flex items-center justify-between gap-4">
         <h1 className="min-w-0 text-2xl font-bold text-slate-900">Reports &amp; Analytics</h1>
         <div className="shrink-0"><NotificationBell /></div>
       </div>
-      <p className="mt-2 text-sm text-slate-500">Monitor business performance, sales, inventory, orders, and deliveries.</p>
+      <p className="mt-2 text-sm text-slate-500">Monitor sales, orders, inventory, and deliveries to understand business performance.</p>
     </header>
     <section className={`${panel} flex flex-wrap items-end gap-3 p-4`} aria-label="Report filters"><label className="text-xs font-medium text-slate-600">Reporting period<select className="mt-1 block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" value={customMode?'custom':filters.preset} onChange={e=>choosePreset(e.target.value)}>{presets.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
       {customMode&&<form onSubmit={applyCustom} className="flex flex-wrap items-end gap-3"><label className="text-xs text-slate-600">From Date<input className="mt-1 block rounded-lg border border-slate-200 px-3 py-2 text-sm" type="date" required value={custom.fromDate} max={custom.toDate||undefined} onChange={e=>setCustom({...custom,fromDate:e.target.value})} /></label><label className="text-xs text-slate-600">To Date<input className="mt-1 block rounded-lg border border-slate-200 px-3 py-2 text-sm" type="date" required value={custom.toDate} min={custom.fromDate||undefined} onChange={e=>setCustom({...custom,toDate:e.target.value})} /></label><button className={button}>Apply</button></form>}
@@ -73,9 +74,9 @@ export default function AdminReports() {
     {error&&<p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {loading&&<p role="status" className="p-8 text-center text-slate-500">Loading reports…</p>}
     {!loading&&report&&<>
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Report summary">
-        {[['Total Sales',money(s.sales),'Delivered + verified Paid · creation cohort'],['Total Orders',s.orders,'Distinct orders created · includes cancelled'],['Available Inventory',`${s.plants} plants`,`${s.packs} sellable 400g packs · Current Inventory`],['Completed Deliveries',s.completed,'Recorded completion date within selected period']].map(([label,value,note])=><article key={label} className={`${panel} p-4`}><h2 className="text-sm text-slate-600">{label}</h2><p className="mt-2 text-2xl font-semibold text-emerald-900">{value}</p><p className="mt-2 text-xs text-slate-500">{note}</p></article>)}
-      </section>
+      <ReportsOverview report={report}/>
+
+      <div className="pt-3"><h2 className="text-lg font-semibold text-emerald-950">Detailed Reports</h2><p className="mt-1 text-xs text-slate-500">Explore the complete records and metrics behind your business performance.</p></div>
       <nav className="flex gap-1 overflow-x-auto border-b border-slate-200" aria-label="Report tabs">{['sales','inventory','orders','delivery'].map(tab=><button key={tab} aria-current={filters.tab===tab?'page':undefined} className={`px-5 py-3 text-sm font-medium capitalize ${filters.tab===tab?'border-b-2 border-emerald-700 text-emerald-800':'text-slate-500 hover:text-emerald-800'}`} onClick={()=>setFilters(({preset,fromDate,toDate})=>({preset,...(fromDate?{fromDate,toDate}:{}),tab}))}>{tab}</button>)}</nav>
       <p className="text-xs leading-5 text-slate-600">{filters.tab==='inventory'?'Movements use backend recording dates; availability and alerts show current stock. Historical physical stock and undated fulfillment quantities are unavailable.':filters.tab==='delivery'?`Shipment details use the order-creation cohort and current statuses. Completion card uses recorded completion dates. ${s.undated_deliveries} delivered orders in the creation cohort have no reliable completion date. Failed/returned counts and delivery duration: unavailable.`:'Orders created in the selected period, evaluated using their current statuses. Sales include recorded delivery fees and require verified payment plus delivery.'}</p>
       {filters.tab==='sales'&&<><section className={panel}><h2 className="px-4 pt-4 font-semibold text-slate-900">Sales performance</h2><SalesChart series={report.series}/></section><section className={`${panel} grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5`}>{[['Gross sales before discounts','Unavailable'],['Separate discounts','Unavailable'],['Refund amounts','Unavailable'],['Net eligible sales',money(s.sales)],['Valid transactions',s.transactions]].map(([l,v])=><div key={l}><p className="text-xs text-slate-500">{l}</p><p className="mt-1 font-semibold text-slate-900">{v}</p></div>)}<p className="text-xs text-slate-500 sm:col-span-2 xl:col-span-5">Stored selling prices include batch pricing. Original-price discounts and complete historical refund totals are unavailable. Net eligible sales deducts completed partial refunds recorded by the refund workflow; item revenue remains before partial refunds.</p></section></>}

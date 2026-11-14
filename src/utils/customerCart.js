@@ -93,12 +93,26 @@ export function saveCustomerCart(items) {
   if (typeof window === "undefined") return;
   const storageKey = getCustomerCartStorageKey();
   if (!storageKey) return;
-  window.localStorage.setItem(storageKey, JSON.stringify(normalizeCart(items)));
+  try { window.localStorage.setItem(storageKey, JSON.stringify(normalizeCart(items))); }
+  catch { /* Keep the live cart usable when browser storage is unavailable. */ }
 }
 
 export function clearCustomerCart() {
   if (typeof window === "undefined") return;
-  const storageKey = getCustomerCartStorageKey();
-  if (!storageKey) return;
-  window.localStorage.removeItem(storageKey);
+  try {
+    const storageKey = getCustomerCartStorageKey();
+    if (storageKey) window.localStorage.removeItem(storageKey);
+  }
+  catch { /* React still clears the live cart after successful order creation. */ }
+}
+
+export function unavailableCartPlantIds(items, products) {
+  if (!Array.isArray(products)) return [];
+  const catalog = new Map(products.map(product => [String(product.id), product]));
+  return items.filter(item => {
+    if (item.inventoryType !== 'succulent') return false;
+    const product = catalog.get(String(item.productId || item.id));
+    return !product || Number(product.stock) <= 0 || Boolean(product.soldAt) || Boolean(product.archivedAt) ||
+      Boolean(product.legacyQuantityReview) || ['Sold','Reserved','Archived'].includes(product.status);
+  }).map(item => item.id);
 }

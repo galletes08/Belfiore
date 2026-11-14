@@ -51,6 +51,13 @@ export async function checkReports({t,pool,request,fetch,base,token}) {
     const response=await request('/api/admin/reports?'+q);assert.equal(response.status,200,JSON.stringify(response.body));sales=response.body;
     assert.equal(sales.summary.sales,300);assert.equal(sales.summary.transactions,2);assert.equal(sales.summary.orders,32);
     assert.equal(sales.summary.completed,1);assert.equal(sales.series.length,1);assert.equal(sales.series[0].revenue,300);
+    assert.equal(sales.overview.statuses.reduce((n,s)=>n+s.count,0),32);
+    assert.equal(sales.overview.previousSales,100);
+    assert.deepEqual(sales.overview.previousPeriod,{from:'2001-01-01',to:'2001-01-01'});
+    assert.equal(sales.overview.categories.reduce((n,c)=>n+c.revenue,0),300);
+    assert.equal(sales.overview.products.find(p=>p.product==='Romaine').revenue,180);
+    assert.equal(sales.overview.recentOrders.length,5);
+    assert.ok(Number.isInteger(sales.overview.stockAlerts));
     const products=sales.tables.find(t=>t.key==='products').rows;assert.equal(products.length,2);
     assert.equal(products.find(p=>p.product==='Romaine').quantity,4);assert.equal(products.find(p=>p.product==='Romaine').revenue,180);
     const aloe=products.find(p=>p.product==='Aloe');assert.equal(aloe.quantity,2);assert.equal(aloe.revenue,120);assert.match(aloe.codes,/PLANT-A/);assert.match(aloe.codes,/PLANT-B/);
@@ -62,6 +69,8 @@ export async function checkReports({t,pool,request,fetch,base,token}) {
   await t.test('Report tabs paginate on the database, preserve status cohort and expose empty states',async()=>{
     for(const tab of ['inventory','orders','delivery']) {
       const r=await request(`/api/admin/reports?${q}&tab=${tab}`);assert.equal(r.status,200,JSON.stringify(r.body));
+      assert.equal(r.body.overview.statuses.reduce((n,s)=>n+s.count,0),32);
+      assert.equal(r.body.overview.series[0].revenue,300);
       if(tab==='orders') {assert.equal(r.body.tables[0].rows.length,20);assert.equal(r.body.breakdowns.reduce((n,b)=>n+b.count,0),32);assert.equal(r.body.tables[0].total,32);}
       if(tab==='delivery') {assert.equal(r.body.deliverySummary.shipments,32);assert.equal(r.body.tables[0].rows.length,20);}
       if(tab==='inventory') {

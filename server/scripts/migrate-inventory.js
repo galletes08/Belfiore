@@ -18,6 +18,27 @@ try {
     await client.query(await fs.readFile(new URL('../src/db/migrations/024_refund_workflow.sql',import.meta.url),'utf8'));
     await client.query("INSERT INTO inventory_schema_migrations(name) VALUES('024_refund_workflow')");
   }
+  const customerNotificationsApplied=await client.query("SELECT name FROM inventory_schema_migrations WHERE name='025_customer_refund_notifications'");
+  if(!customerNotificationsApplied.rows.length){
+    await client.query(await fs.readFile(new URL('../src/db/migrations/025_customer_refund_notifications.sql',import.meta.url),'utf8'));
+    await client.query("INSERT INTO inventory_schema_migrations(name) VALUES('025_customer_refund_notifications')");
+  }
+  const messageImagesApplied=await client.query("SELECT name FROM inventory_schema_migrations WHERE name='026_refund_message_images'");
+  if(!messageImagesApplied.rows.length){
+    await client.query(await fs.readFile(new URL('../src/db/migrations/026_refund_message_images.sql',import.meta.url),'utf8'));
+    await client.query("INSERT INTO inventory_schema_migrations(name) VALUES('026_refund_message_images')");
+  }
+  const cancellationRefundsApplied=await client.query("SELECT name FROM inventory_schema_migrations WHERE name='027_cancelled_order_refunds'");
+  if(!cancellationRefundsApplied.rows.length){
+    await client.query(await fs.readFile(new URL('../src/db/migrations/027_cancelled_order_refunds.sql',import.meta.url),'utf8'));
+    await client.query("INSERT INTO inventory_schema_migrations(name) VALUES('027_cancelled_order_refunds')");
+  }
+  await client.query(await fs.readFile(new URL('../src/db/migrations/028_customer_registration_phone.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/029_cancellation_review.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/030_resolved_refund_reconciliation.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/031_refund_shipping_policy.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/032_system_order_events.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/033_order_actor_attribution.sql',import.meta.url),'utf8'));
   await client.query('COMMIT');
   console.log('Inventory migration ready. Existing prices and quantities preserved.');
 } catch (error) {

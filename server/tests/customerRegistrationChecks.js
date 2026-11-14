@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 export async function checkCustomerRegistration({t,pool,post,mails,setMailFailure}){
- const password='a new unique garden passphrase';
- const body={firstName:'New',lastName:'Customer',email:' NEW-CUSTOMER@example.test ',password,confirmPassword:password,role:'admin',status:'active'};
+ const password='a new unique garden passphrase 7';
+ const body={firstName:'New',phone:'09171234567',lastName:'Customer',email:' NEW-CUSTOMER@example.test ',password,confirmPassword:password,role:'admin',status:'active'};
  const register=b=>post('/api/auth/register',b),resend=email=>post('/api/auth/resend-verification',{email});
  const latestToken=()=>{const message=mails.at(-1).replace(/=\r\n/g,'').replace(/=3D/g,'=');return message.match(/#token=([a-f0-9]{64})/)[1];};
  await t.test('REG-002..005 backend requires valid names/email, matching confirmation and a safe non-truncated password',async()=>{
@@ -23,10 +23,10 @@ export async function checkCustomerRegistration({t,pool,post,mails,setMailFailur
   const first=await resend('new-customer@example.test');assert.equal(first.status,202);const token=latestToken();
   const row=(await pool.query("SELECT * FROM pending_registrations WHERE email='new-customer@example.test'")).rows[0];assert.equal(row.token_hash,crypto.createHash('sha256').update(token).digest('hex'));
   await pool.query("UPDATE pending_registrations SET last_attempt_at=NOW()-interval '2 minutes' WHERE id=$1",[row.id]);
-  await register({...body,password:'someone else changed passphrase',confirmPassword:'someone else changed passphrase'});
+  await register({...body,password:'someone else changed passphrase 7',confirmPassword:'someone else changed passphrase 7'});
   const next=latestToken();assert.notEqual(next,token);assert.equal((await post('/api/auth/verify-email',{token})).status,400);
   const results=await Promise.all([post('/api/auth/verify-email',{token:next}),post('/api/auth/verify-email',{token:next})]);assert.deepEqual(results.map(r=>r.status).sort(),[200,400]);
-  const user=(await pool.query("SELECT * FROM users WHERE email='new-customer@example.test'")).rows[0];assert.equal(user.role,'customer');assert.equal(user.status,'active');assert.ok(await bcrypt.compare(password,user.password_hash));assert.equal(user.password,null);
+  const user=(await pool.query("SELECT * FROM users WHERE email='new-customer@example.test'")).rows[0];assert.equal(user.role,'customer');assert.equal(user.status,'active');assert.ok(await bcrypt.compare(password,user.password_hash));assert.equal(user.password,null);assert.equal(user.customer_profile.phone,body.phone);
   assert.equal((await post('/api/auth/login',{email:body.email,password})).status,200);
   const duplicate=await register(body),unknown=await resend('unknown-customer@example.test');assert.deepEqual(duplicate,unknown);
  });

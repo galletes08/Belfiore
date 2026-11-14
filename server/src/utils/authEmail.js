@@ -1,4 +1,5 @@
 import {pool} from '../config/db.js';
+import {recordSystemFailure} from './systemLogs.js';
 import {sendAuthEmail,authSender,authRecoveryOrigin} from './authSmtp.js';
 
 export const RECOVERY_UNAVAILABLE='Password recovery email is currently unavailable. Contact your authorized system operator for verified administrator recovery.';
@@ -24,8 +25,10 @@ export function createAuthEmailService({db=pool,send=sendAuthEmail}={}) {
   async function notify(kind,message) {
     const current=await status();
     if(!(kind==='Security Alert'?current.alertsReady:current.recoveryReady))return {status:current.enabled&&!current.configured?'not_configured':'disabled'};
-    const result=await send(message);
-    if(Array.isArray(result?.accepted)&&result.accepted.length===0)throw new Error('SMTP did not accept the recipient');
+    try {
+      const result=await send(message);
+      if(Array.isArray(result?.accepted)&&result.accepted.length===0)throw new Error('SMTP did not accept the recipient');
+    } catch(error) {await recordSystemFailure(db,'email');throw error;}
     return {status:'accepted'}; // Actual SMTP acceptance, never a simulated delivery result.
   }
   return {status,notify};

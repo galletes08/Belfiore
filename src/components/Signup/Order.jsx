@@ -5,10 +5,12 @@ import { useLocation } from 'react-router-dom';
 import { CircleCheckBig, Clock3, MapPinned, Package, ReceiptText, Search, Truck, X } from 'lucide-react';
 import { apiCancelCustomerOrder, apiCustomerOrders, apiLogisticsUpdates, apiVerifyOnlinePayment, clearCustomerToken, getImageUrl } from '../../api/client';
 import TrackingMap from '../TrackingMap';
+import CancellationPanel from '../CancellationPanel';
 import { getStoredOrderIds } from '../../utils/customerOrders';
 import AccountSidebar from './AccountSidebar';
 import { printInvoice } from '../../utils/invoice';
 import { canShowCustomerInvoice } from '../../utils/orderDisplay';
+import {orderDisplayStatus} from '../../../shared/orderRefundStatus';
 
 const statusConfig = {
   Pending: { label: 'Pending', badgeClass: 'bg-amber-100 text-amber-800 ring-amber-200' },
@@ -231,6 +233,9 @@ export default function Order() {
   const [expandedOrder,setExpandedOrder]=useState(()=>{const id=Number(new URLSearchParams(location.search).get('orderId'));return Number.isSafeInteger(id)&&id>0?id:null;});
   const [mapOrder,setMapOrder]=useState(null);
   const [paymentVerification, setPaymentVerification] = useState('idle');
+  useEffect(()=>{
+    if(new URLSearchParams(location.search).get('refundChat')==='1'){setActiveTab('refund');setSearchTerm('');}
+  },[location.search]);
 
   useEffect(() => {
     if (paymongoStatus !== 'success' || !Number.isInteger(paymongoOrderId) || paymongoOrderId <= 0) {
@@ -404,7 +409,7 @@ export default function Order() {
           ) : null}
           {paymongoStatus === 'cancel' ? (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm leading-6 text-amber-800">
-              PayMongo checkout was cancelled. Your pending order is being cancelled and its inventory reservation released. Check the order status below.
+              PayMongo checkout was cancelled. Unpaid pending orders are cancelled; paid orders go through admin cancellation review. Check the order status below.
             </div>
           ) : null}
 
@@ -450,7 +455,8 @@ export default function Order() {
 
           {status === 'success'
             ? filteredOrders.map((order) => {
-              const orderStatus = statusConfig[order.status] || statusConfig.Pending;
+              const displayStatus=orderDisplayStatus(order);
+              const orderStatus=statusConfig[displayStatus]||{label:displayStatus,badgeClass:'bg-orange-100 text-orange-800 ring-orange-200'};
 
               const paymentStatus = order.paymentStatus || 'Pending';
               const logisticsOnly = isLogisticsOrder(order);
@@ -501,7 +507,7 @@ export default function Order() {
                           <ReceiptText size={15} />
                           Invoice
                         </button> : null}
-                        {['Pending', 'Preparing'].includes(order.status) ? (
+                        {(['Pending', 'Preparing'].includes(order.status) || order.status === 'Out for Delivery' && order.paymentMethod === 'ONLINE') ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -518,7 +524,7 @@ export default function Order() {
                     </div>
                   </div>
 
-                  <OrderReturnRefund order={order} onUpdated={updated=>setOrders(current=>current.map(item=>item.id===updated.id?updated:item))}/>
+                  <OrderReturnRefund order={order} openRequestKey={paymongoParams.get('refundChat')==='1'&&Number(paymongoParams.get('orderId'))===order.id?location.key:null} onUpdated={updated=>setOrders(current=>current.map(item=>item.id===updated.id?updated:item))}/>
                   <div className="mt-3 flex min-w-0 items-center gap-3">
                     {orderItems[0] && <><img src={resolveItemImage(orderItems[0])||'/product-placeholder.svg'} alt="" className="h-14 w-14 shrink-0 rounded-lg object-cover"/><div className="min-w-0 flex-1"><p className="line-clamp-2 text-sm font-semibold">{orderItems[0].productName}</p><p className="text-xs text-slate-500">{orderItems.reduce((n,item)=>n+Number(item.qty),0)} items{orderItems.length>1?' across '+orderItems.length+' lines':''}</p></div></>}
                     <button type="button" aria-expanded={expandedOrder===order.id} aria-controls={'purchase-details-'+order.id} onClick={()=>{setExpandedOrder(expandedOrder===order.id?null:order.id);setMapOrder(null);}} className="min-h-11 shrink-0 rounded-lg border border-emerald-200 px-3 text-sm font-semibold text-emerald-900 focus-visible:outline-2">{expandedOrder===order.id?'Hide Details':'View Details'}</button>
@@ -557,6 +563,7 @@ export default function Order() {
                     </div>
                   ) : null}
 
+                  <CancellationPanel order={order} />
                   {order.cancelReason ? (
                     <div className="mt-4 rounded-2xl border border-orange-100 bg-orange-50 px-4 py-3 text-sm text-orange-900">
                       <span className="font-semibold">Cancellation reason:</span> {order.cancelReason}
@@ -701,9 +708,9 @@ export default function Order() {
               Cancel {getOrderCode(orderToCancel)}?
             </h2>
             <p className="mt-3 text-sm leading-6 text-[#5e6f65]">
-              {orderToCancel.status === 'Pending'
+              {orderToCancel.status === 'Pending' && orderToCancel.paymentStatus !== 'Paid'
                 ? 'The order will be cancelled immediately and its reserved stock will be returned.'
-                : 'Preparation has started, so this will be sent to the admin as a cancellation request.'}
+                : 'Your request will be reviewed by the admin. The order will be held; shipped items must be returned and inspected before cancellation and refund review.'}
             </p>
 
             <label className="mt-5 block">

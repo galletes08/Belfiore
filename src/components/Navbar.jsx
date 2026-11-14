@@ -4,6 +4,7 @@ import { Menu, ShoppingCart, User, X } from "lucide-react";
 import MobileNavigation from "./MobileNavigation";
 import "./customerNavigation.css";
 import CartSidebar from "./CartSidebar";
+import CustomerNotificationBell from './CustomerNotificationBell';
 import logoImage from "../assets/Logo.png";
 import { getCustomerUser, hasCustomerToken } from "../api/client";
 
@@ -113,6 +114,7 @@ export default function Navbar({
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-0.5 sm:gap-2 lg:justify-self-end">
+            {isLoggedIn&&<CustomerNotificationBell key={customerUser?.id||customerUser?.email||'customer'}/>}
             <Link
               to={userRoute}
               className="grid h-11 w-11 place-items-center rounded-full text-[#10213b] transition hover:bg-[#f1faf3] hover:text-[#0f6b45] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-200 md:h-11 md:w-11"

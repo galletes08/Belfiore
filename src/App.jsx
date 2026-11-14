@@ -1,6 +1,6 @@
 import {cartLineId} from '../shared/cartIdentity';
 import {flyToCart} from './utils/flyToCart';
-import { Component, lazy, Suspense, useEffect, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { BrowserRouter as Router, Navigate, Outlet, Route, Routes } from "react-router-dom";
 import { CheckCircle2, X } from "lucide-react";
 import AdminProtectedRoute from "./admin/AdminProtectedRoute";
@@ -183,9 +183,9 @@ function App() {
     );
   };
 
-  const handleRemoveItem = (itemId) => {
+  const handleRemoveItem = useCallback((itemId) => {
     setCartItems((previous) => previous.filter((item) => item.id !== itemId));
-  };
+  }, []);
 
   const handleCheckout = () => {
     if (cartItems.length === 0) {
@@ -195,9 +195,9 @@ function App() {
   };
 
   const handleOrderPlaced = (order) => {
-    savePlacedOrder(order);
     clearCustomerCart();
     setCartItems([]);
+    try { savePlacedOrder(order); } catch { /* Order history remains available from the server. */ }
   };
 
   const customerLayout = (
@@ -213,7 +213,7 @@ function App() {
       <div className="flex-1 flex flex-col">
         <Outlet />
       </div>
-      <Footer />
+      <Footer isCustomerLoggedIn={isCustomerLoggedIn} />
       <NewVisitorSignup />
     </div>
   );
@@ -243,7 +243,7 @@ function App() {
             path="/checkout"
             element={
               <CustomerProtectedRoute>
-                <CheckoutPage cartItems={cartItems} onOrderPlaced={handleOrderPlaced} />
+                <CheckoutPage cartItems={cartItems} onOrderPlaced={handleOrderPlaced} onRemoveItem={handleRemoveItem} />
               </CustomerProtectedRoute>
             }
           />

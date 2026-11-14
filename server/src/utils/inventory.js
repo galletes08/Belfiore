@@ -86,6 +86,7 @@ export async function expireReservations(pool) {
 // Both signed webhooks and authenticated server-to-server verification use this transition.
 export async function confirmInventoryPayment(client, order, payment) {
   if (order.payment_status === 'Refunded') return 'Refunded';
+  if(order.status==='Cancelled'&&Number(order.refunded_amount)>0)return order.payment_status;
   if (order.status === 'Delivered' && order.payment_status === 'Refund Pending') return 'Refund Pending';
   if (order.payment_status === 'Paid' && order.inventory_state !== 'released') return 'Paid';
   await client.query('SELECT id FROM products WHERE id IN (SELECT product_id FROM order_items WHERE order_id=$1) ORDER BY id FOR UPDATE',[order.id]);

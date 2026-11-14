@@ -119,6 +119,28 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
    for(const config of [{payment:'ONLINE',paid:'Pending'},{shipping:'To be confirmed'}]){const n=await order({...config,status:'Pending',accepted:false});assert.equal((await req(`/api/staff/orders/${n}/accept`,{method:'POST',body:{}})).status,409);}
    assert.equal(Number((await pool.query("SELECT COUNT(*) FROM staff_activity WHERE order_id=$1 AND action='Order Accepted'",[pendingOrder])).rows[0].count),1);
   });
+  await t.test('Order confirmation records the authenticated Staff or Admin and retains the name snapshot and processing history',async()=>{
+   const staffOrder=(await req('/api/admin/orders',{role:'admin'})).data.find(o=>Number(o.id)===Number(pendingOrder));
+   assert.equal(Number(staffOrder.confirmedBy.userId),Number(staffId));assert.equal(staffOrder.confirmedBy.role,'staff');assert.ok(staffOrder.confirmedBy.name);
+   assert.ok(staffOrder.processingHistory.some(e=>e.actor.includes(staffOrder.confirmedBy.name)&&e.description.includes('Pending')));
+   const staffView=(await req('/api/staff/orders/overview')).data.find(o=>Number(o.id)===Number(pendingOrder));
+   assert.deepEqual(staffView.confirmed_by,staffOrder.confirmedBy);assert.ok(staffView.processing_history.length);
+   const original=(await pool.query('SELECT first_name,last_name FROM users WHERE id=$1',[staffId])).rows[0];
+   await pool.query("UPDATE users SET first_name='Renamed after confirmation' WHERE id=$1",[staffId]);
+   const snapshot=(await req('/api/admin/orders',{role:'admin'})).data.find(o=>Number(o.id)===Number(pendingOrder));
+   assert.deepEqual(snapshot.confirmedBy,staffOrder.confirmedBy);
+   await pool.query('UPDATE users SET first_name=$2,last_name=$3 WHERE id=$1',[staffId,original.first_name,original.last_name]);
+   const adminId=await order({status:'Pending',accepted:false});
+   const confirmed=await req(`/api/admin/orders/${adminId}/confirm`,{role:'admin',method:'POST',body:{confirmedBy:{userId:staffId,role:'staff'}}});
+   assert.equal(confirmed.status,200,JSON.stringify(confirmed));assert.equal(confirmed.data.confirmedBy.role,'admin');
+   assert.equal(Number(confirmed.data.confirmedBy.userId),Number(accounts.admin));
+   assert.ok(confirmed.data.processingHistory.some(e=>e.actor.includes('Admin #'+accounts.admin)));
+   const before=confirmed.data.confirmedBy;
+   assert.equal((await req(`/api/admin/orders/${adminId}/confirm`,{role:'admin',method:'POST',body:{}})).status,409);
+   assert.deepEqual((await pool.query('SELECT confirmed_by FROM orders WHERE id=$1',[adminId])).rows[0].confirmed_by,before);
+   const old=(await req('/api/admin/orders',{role:'admin'})).data.find(o=>Number(o.id)===Number(readyOrder));
+   assert.equal(old.confirmedBy,null);
+  });
   await t.test('Retired packing API cannot create or modify fulfillment data, and legacy history stays intact',async()=>{
    await pool.query("INSERT INTO staff_fulfillment(order_id,stage,handler_id,notes) VALUES($1,'Packed',$2,'Historical packing note')",[readyOrder,staffId]);
    const before=(await pool.query('SELECT to_jsonb(f) AS row FROM staff_fulfillment f WHERE order_id=$1',[readyOrder])).rows[0].row;
@@ -265,7 +287,7 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
   await t.test('Scoped operational status updates share real orders, preserve protected fields, reject conflicts and audit Staff transitions',async()=>{
    const n=await order({status:'Pending',accepted:false});await pool.query("UPDATE orders SET gmail='customer@example.test' WHERE id=$1",[n]);
    const version=async id=>(await pool.query('SELECT updated_at::text AS version FROM orders WHERE id=$1',[id])).rows[0].version;
-   const snapshot=async id=>(await pool.query("SELECT to_jsonb(o)-ARRAY['status','tracking_status','updated_at','status_updated_at','admin_confirmed_at'] AS row FROM orders o WHERE id=$1",[id])).rows[0].row;
+   const snapshot=async id=>(await pool.query("SELECT to_jsonb(o)-ARRAY['status','tracking_status','updated_at','status_updated_at','admin_confirmed_at','confirmed_by'] AS row FROM orders o WHERE id=$1",[id])).rows[0].row;
    const update=(id,status,expectedUpdatedAt,extra={})=>req(`/api/staff/orders/${id}/status`,{method:'PATCH',body:{status,expectedUpdatedAt,...extra}});
    const before=await snapshot(n),v=await version(n);
    for(const role of ['customer','rider'])assert.equal((await req(`/api/staff/orders/${n}/status`,{role,method:'PATCH',body:{status:'Preparing',expectedUpdatedAt:v}})).status,403);
@@ -274,6 +296,7 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
    for(const target of ['Delivered','Cancelled','Cancellation Requested','Pending','Packed'])assert.equal((await update(n,target,v)).status,403);
    assert.equal((await update(n,'Preparing',undefined)).status,400);
    const accepted=await update(n,'Preparing',v);assert.equal(accepted.status,200,JSON.stringify(accepted));assert.equal(accepted.data.previousStatus,'Pending');assert.equal(accepted.data.status,'Preparing');
+   assert.equal(Number((await pool.query('SELECT confirmed_by FROM orders WHERE id=$1',[n])).rows[0].confirmed_by.userId),Number(staffId));
    assert.deepEqual(await snapshot(n),before);
    assert.equal((await update(n,'Preparing',v)).status,409);
    assert.equal((await update(n,'Out for Delivery',await version(n))).status,409,'unassigned rider blocks dispatch');

@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { orderSummary, filterOrders, manilaDate, orderTimeline, canShowCustomerInvoice } from '../../src/utils/orderDisplay.js';
+import {orderDisplayStatus} from '../../shared/orderRefundStatus.js';
+
+test('Refund labels show the current financial state without changing delivery/cancellation history',()=>{
+  const order={status:'Cancelled',paymentStatus:'Refund Pending',totalAmount:100,refund:{request_type:'cancellation',status:'Under Review',stage:'Under Review'}};
+  assert.equal(orderDisplayStatus(order),'Refund Pending');
+  assert.equal(orderDisplayStatus({...order,refund:{...order.refund,status:'Completed',amount:100}}),'Refunded');
+  assert.equal(orderDisplayStatus({...order,refund:{...order.refund,status:'Completed',amount:50}}),'Partially Refunded');
+  assert.equal(order.status,'Cancelled');
+  assert.equal(orderDisplayStatus({status:'Delivered'}),'Delivered');
+  assert.equal(orderDisplayStatus({status:'Delivered',refund:{status:'Under Review',request_type:'return'}}),'Return / Refund Requested');
+  assert.equal(orderDisplayStatus({status:'Delivered',refund:{status:'Refund Pending',stage:'Awaiting Return'}}),'Awaiting Return');
+});
 
 test('Customer invoice requires recorded admin acceptance independently of payment or current status',()=>{
   for (const status of ['Pending','Preparing','Delivered','Cancelled']) {

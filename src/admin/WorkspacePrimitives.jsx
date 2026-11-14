@@ -1,5 +1,15 @@
 import {createElement} from 'react';
 import {NavLink} from 'react-router-dom';
+import {ShoppingBag,AlertTriangle,Truck,CheckCircle} from 'lucide-react';
+
+export function OrderSummaryCards({summary,loading=false}) {
+ return <section aria-label="Order summary" data-summary-grid className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[
+  ['Total Orders',summary.total,'All recorded orders',ShoppingBag],
+  ['Pending Action',summary.pending,'Confirmation, cancellations or payment issues',AlertTriangle],
+  ['In Progress',summary.progress,'Preparing or on the way',Truck],
+  ['Delivered',summary.delivered,'Successfully completed deliveries',CheckCircle],
+ ].map(([label,value,note,icon])=><SummaryCard key={label} label={label} value={loading?'Not loaded':value??'Not loaded'} note={note} icon={icon}/>)}</section>;
+}
 
 export function WorkspaceNavLink({to,end,label,description,icon:Icon,onNavigate}){
  return <NavLink to={to} end={end} onClick={onNavigate} className={({isActive})=>`group relative flex min-h-[54px] items-center gap-3 rounded-xl px-2 py-2 no-underline transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200 ${isActive?'bg-[#c8f8e3] text-[#062c22] shadow-sm':'text-white/90 hover:bg-white/[0.07] hover:text-white'}`}>

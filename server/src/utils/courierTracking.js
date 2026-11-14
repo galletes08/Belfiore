@@ -1,4 +1,5 @@
 import {pool} from '../config/db.js';
+import {recordSystemFailure} from './systemLogs.js';
 import {isTrack123Configured,queryTrack123TrackingDetails} from './track123.js';
 
 const rank={'Pending':0,'Preparing':1,'Packed':2,'In Transit':3,'Out for Delivery':4,'Delivered':5};
@@ -36,7 +37,7 @@ export async function syncCourierOrder(id,db=pool) {
     await client.query(`INSERT INTO order_courier_tracking(order_id,tracking_number,updates) VALUES($1,$2,$3::jsonb)
       ON CONFLICT(order_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number,updates=EXCLUDED.updates,synced_at=clock_timestamp()`,[id,order.tracking_code,JSON.stringify(tracking.updates||[])]);
     await client.query('COMMIT');
-  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
+  }catch(error){await client.query('ROLLBACK').catch(()=>{});await recordSystemFailure(client,'courier',id);throw error;}
   finally{if(locked)await client.query('SELECT pg_advisory_unlock(72108,$1::int)',[id]).catch(()=>{});client.release();}
 }
 

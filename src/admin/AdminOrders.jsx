@@ -1,8 +1,9 @@
-import {SummaryCard} from './WorkspacePrimitives';
+import {OrderSummaryCards} from './WorkspacePrimitives';
 import RefundPanel from '../components/RefundPanel';
+import CancellationPanel from '../components/CancellationPanel';
 import {OPERATIONS_EVENT,OPERATIONS_STORAGE_KEY} from '../utils/operationsSync';
 import { useEffect, useMemo, useState } from 'react';
-import { ShoppingBag, AlertTriangle, Truck, CheckCircle, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import OrderDetailsDrawer from './OrderDetailsDrawer';
 import OrdersTable from './OrdersTable';
 import OrderStatusSelect from './OrderStatusSelect';
@@ -271,9 +272,7 @@ export default function AdminOrders() {
         <p className="mt-2 text-sm text-slate-500">View and manage customer orders.</p>
       </header>
 
-      <section aria-label="Order summary" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[
-        ['Total Orders',summary.total,'All recorded orders',ShoppingBag],['Pending Action',summary.pending,'Confirmation, cancellations or payment issues',AlertTriangle],['In Progress',summary.progress,'Preparing or on the way',Truck],['Delivered',summary.delivered,'Successfully completed deliveries',CheckCircle],
-      ].map(([label,value,note,icon])=><SummaryCard key={label} label={label} value={loading?'Not loaded':value} note={note} icon={icon}/>)}</section>
+      <OrderSummaryCards summary={summary} loading={loading}/>
       {error && !selectedOrder ? (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
@@ -328,10 +327,12 @@ export default function AdminOrders() {
       {selectedOrder && <OrderDetailsDrawer key={selectedOrder.id + drawerTab} order={selectedOrder} initialTab={drawerTab} onClose={closeEditor}
         busy={saving || Boolean(confirmingOrderId) || Boolean(remittingOrderId)} error={error}
         onConfirm={handleConfirmOrder} confirming={confirmingOrderId===selectedOrder.id} onRemit={handleConfirmCodRemittance} remitting={remittingOrderId===selectedOrder.id}
-        overviewContent={<RefundPanel admin order={selectedOrder} onUpdated={updated=>{setSelectedOrder(updated);setOrders(current=>current.map(item=>item.id===updated.id?updated:item));}}/>}
+        overviewContent={<><CancellationPanel key={selectedOrder.cancellationReview?.stage} admin order={selectedOrder} onUpdated={updated=>{setSelectedOrder(updated);setForm(orderForm(updated));setOrders(current=>current.map(item=>item.id===updated.id?updated:item));}}/><RefundPanel admin showMessages={false} order={selectedOrder} onUpdated={updated=>{setSelectedOrder(updated);setOrders(current=>current.map(item=>item.id===updated.id?updated:item));}}/></>}
+        messagesContent={selectedOrder.refund?<div className="h-[min(650px,65dvh)] min-h-[360px]"><RefundPanel admin chat messagesOnly order={selectedOrder} onUpdated={updated=>{setSelectedOrder(updated);setOrders(current=>current.map(item=>item.id===updated.id?updated:item));}}/></div>:<div className="rounded-xl border border-dashed border-emerald-200 p-6 text-sm text-slate-600"><h3 className="font-semibold text-slate-900">Customer messages</h3><p className="mt-2">No return or refund conversation yet. Messages will appear here when the customer submits a concern.</p></div>}
         backLabel={location.state?.customerReturn?'Back to Customer Management':'Back to Inventory History'}
         backToHistory={location.state?.customerReturn ? ()=>{if(JSON.stringify(form)!==JSON.stringify(orderForm(selectedOrder))&&!window.confirm('Discard unsaved order changes?'))return;navigate('/admin/customers',{state:{customerReturn:location.state.customerReturn}});} : location.state?.inventoryHistory ? ()=>{if(JSON.stringify(form)!==JSON.stringify(orderForm(selectedOrder))&&!window.confirm('Discard unsaved changes and return to Inventory History?'))return;navigate('/admin/inventory',{state:{inventoryHistory:location.state.inventoryHistory}});} : undefined}>
               <form onSubmit={handleSave} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+                <fieldset disabled={selectedOrder.status === 'Cancellation Requested' || saving} className="space-y-4 disabled:opacity-70">
                 <div>
                   <h3 className="text-sm font-semibold text-gray-700">Delivery Management</h3>
                   <p className="mt-1 text-sm text-gray-500">{form.deliveryMode==='logistics'?'Courier statuses update automatically when carrier data is available. Enter the courier tracking number to begin.':'Manage rider assignment and the existing delivery workflow.'}</p>
@@ -344,7 +345,7 @@ export default function AdminOrders() {
                     <p className="font-semibold">Customer requested cancellation</p>
                     <p className="mt-1">{selectedOrder.cancelReason || 'No reason provided.'}</p>
                     <p className="mt-2 text-xs text-orange-700">
-                      Select Cancelled to approve and restore stock, or Preparing to reject and continue the order.
+                      Use Cancellation Review in the Overview tab. Delivery changes are blocked until a decision is recorded.
                     </p>
                   </div>
                 ) : null}
@@ -547,6 +548,7 @@ export default function AdminOrders() {
                 >
                   {saving ? 'Saving Changes...' : (form.deliveryMode === 'logistics' ? 'Save Delivery Details' : 'Update Status')}
                 </button>
+                </fieldset>
               </form>
       </OrderDetailsDrawer>}
     </div>

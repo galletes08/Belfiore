@@ -97,6 +97,36 @@ export async function loadReport(client, f, allRows=false) {
   const orderCols=[col('order_code','Order'),col('customer','Customer'),col('created_at','Created (PHT)','date'),col('amount','Total (PHP)','money'),col('status','Current status'),col('payment_method','Payment method'),col('payment_status','Payment status'),col('method','Delivery method')];
   const orderSQL=`SELECT o.id, 'ORD-'||LPAD(o.id::text,GREATEST(3,LENGTH(o.id::text)),'0') AS order_code,o.customer_name AS customer,o.created_at,
     o.total_amount AS amount,o.status,o.payment_method,o.payment_status,o.delivery_mode AS method FROM orders o WHERE ${cohort} ORDER BY o.created_at DESC,o.id DESC`;
+    const alertSQL=`WITH batches AS (SELECT b.*,harvest_batch_status(b) AS state,
+      b.stock+b.reserved_stock+COALESCE((SELECT SUM(oi.qty) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE
+      (oi.batch_id=b.id OR (oi.batch_id IS NULL AND oi.product_id=b.product_id AND b.legacy_import)) AND o.inventory_state IN ('committed','legacy') AND o.inventory_restored_at IS NULL AND o.status IN ('Pending','Preparing','Cancellation Requested')),0) AS physical
+      FROM harvest_batches b), alerts AS (
+      SELECT p.name AS product,p.product_code AS code,p.inventory_type AS type,b.batch_code AS batch,b.state AS issue,b.physical AS quantity,'400g packs' AS unit
+      FROM batches b JOIN products p ON p.id=b.product_id WHERE to_jsonb(p)->>'lettuce_stock_model' IS NULL AND p.archived_at IS NULL AND b.state IN ('Aging','On Hold','Unverified','Unsellable','For Disposal') AND b.physical>0
+      UNION ALL SELECT p.name,p.product_code,p.inventory_type,'-',CASE WHEN s.available=0 THEN 'Out of Stock' ELSE 'Low Stock' END,s.available,
+      CASE WHEN p.inventory_type='edible' THEN '400g packs' ELSE 'plants' END FROM products p CROSS JOIN LATERAL
+      (SELECT CASE WHEN p.inventory_type='edible' AND to_jsonb(p)->>'lettuce_stock_model'='batch' THEN 0 WHEN p.inventory_type='edible' AND to_jsonb(p)->>'lettuce_stock_model' IS NULL THEN COALESCE((SELECT SUM(b.stock) FROM harvest_batches b WHERE b.product_id=p.id AND harvest_batch_sellable(b)),0) ELSE p.stock END AS available) s
+      WHERE p.archived_at IS NULL AND p.inventory_type<>'GARDENING_SUPPLY' AND NOT p.legacy_quantity_review AND (p.inventory_type='edible' OR inventory_product_status(p) NOT IN ('Sold','Reserved'))
+        AND (s.available=0 OR (p.inventory_type='edible' AND s.available<=p.low_stock_threshold))
+      UNION ALL SELECT p.name,v.sku,p.inventory_type,v.name,CASE WHEN s.stock IS NULL THEN 'Awaiting Stock Entry' WHEN FLOOR(s.stock::numeric/v.stock_factor)=0 THEN 'Out of Stock' ELSE 'Low Stock' END,FLOOR(s.stock::numeric/v.stock_factor),v.selling_unit FROM supply_variants v JOIN products p ON p.id=v.product_id LEFT JOIN supply_stock_pools s ON s.id=v.pool_id WHERE p.archived_at IS NULL AND v.archived_at IS NULL AND (s.stock IS NULL OR FLOOR(s.stock::numeric/v.stock_factor)<=v.low_stock_threshold)
+    ) SELECT * FROM alerts ORDER BY issue,code,batch`;
+  // Share existing eligibility and historical attribution across the overview.
+  // Exports retain their existing tab-specific data path.
+  if(!allRows) {
+    const days=(Date.parse(f.to)-Date.parse(f.from))/86400000+1;
+    const previousTo=new Date(Date.parse(f.from)-86400000).toISOString().slice(0,10);
+    const previousFrom=new Date(Date.parse(f.from)-days*86400000).toISOString().slice(0,10);
+    result.overview={
+      stockAlerts:Number((await client.query(`SELECT COUNT(*)::int AS n FROM (${alertSQL}) current_alerts WHERE issue IN ('Low Stock','Out of Stock','Awaiting Stock Entry')`)).rows[0].n),
+      series:await query(salesSeriesSql(false)),
+      statuses:await query(`SELECT CASE WHEN o.payment_status='Refunded' THEN 'Refunded' ELSE COALESCE(o.status,'Unknown') END AS label,COUNT(*)::int AS count FROM orders o WHERE ${cohort} GROUP BY 1 ORDER BY count DESC,label`),
+      products:(await query(bestProductsSql+' LIMIT 5')).map(row=>({...row,quantity:Number(row.quantity),revenue:Number(row.revenue)})),
+      categories:await query(`SELECT CASE oi.inventory_type WHEN 'GARDENING_SUPPLY' THEN COALESCE(oi.product_tag,'Gardening Supplies') WHEN 'edible' THEN 'Lettuce' WHEN 'succulent' THEN 'Succulents' ELSE 'Unknown' END AS category,SUM(oi.line_total)::float8 AS revenue FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE ${cohort} AND ${eligible} GROUP BY 1 ORDER BY revenue DESC,category`),
+      recentOrders:(await query(orderSQL+' LIMIT 5')).map(row=>({...row,amount:Number(row.amount)})),
+      previousSales:Number((await client.query(`SELECT COALESCE(SUM(${netOrderAmount}),0)::float8 AS sales FROM orders o WHERE ${cohort} AND ${eligible}`,[previousFrom,previousTo])).rows[0].sales),
+      previousPeriod:{from:previousFrom,to:previousTo}
+    };
+  }
   if(f.tab==='sales') {
     result.series=await query(salesSeriesSql(f.monthly));
     result.tables.push(await table('products','Best-selling products',[col('rank','Rank','number'),col('product','Product / variety'),col('type','Type'),col('tag','Historical tag'),col('quantity','Units sold','number'),col('unit','Unit'),col('revenue','Item revenue (PHP)','money'),col('codes','Product / batch codes')],
@@ -131,19 +161,6 @@ export async function loadReport(client, f, allRows=false) {
         COALESCE(a.stock_in,0) AS stock_in,COALESCE(a.stock_out,0) AS stock_out,COALESCE(a.disposal,0) AS disposal,b.quantity AS fulfilled
         FROM flows a FULL JOIN fulfilled b ON (a.product,a.code,a.type,a.batch)=(b.product,b.code,b.type,b.batch) ORDER BY code,batch,product`));
     // Current sellability is computed from live batch rules; reading never updates caches.
-    const alertSQL=`WITH batches AS (SELECT b.*,harvest_batch_status(b) AS state,
-      b.stock+b.reserved_stock+COALESCE((SELECT SUM(oi.qty) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE
-      (oi.batch_id=b.id OR (oi.batch_id IS NULL AND oi.product_id=b.product_id AND b.legacy_import)) AND o.inventory_state IN ('committed','legacy') AND o.inventory_restored_at IS NULL AND o.status IN ('Pending','Preparing','Cancellation Requested')),0) AS physical
-      FROM harvest_batches b), alerts AS (
-      SELECT p.name AS product,p.product_code AS code,p.inventory_type AS type,b.batch_code AS batch,b.state AS issue,b.physical AS quantity,'400g packs' AS unit
-      FROM batches b JOIN products p ON p.id=b.product_id WHERE to_jsonb(p)->>'lettuce_stock_model' IS NULL AND p.archived_at IS NULL AND b.state IN ('Aging','On Hold','Unverified','Unsellable','For Disposal') AND b.physical>0
-      UNION ALL SELECT p.name,p.product_code,p.inventory_type,'-',CASE WHEN s.available=0 THEN 'Out of Stock' ELSE 'Low Stock' END,s.available,
-      CASE WHEN p.inventory_type='edible' THEN '400g packs' ELSE 'plants' END FROM products p CROSS JOIN LATERAL
-      (SELECT CASE WHEN p.inventory_type='edible' AND to_jsonb(p)->>'lettuce_stock_model'='batch' THEN 0 WHEN p.inventory_type='edible' AND to_jsonb(p)->>'lettuce_stock_model' IS NULL THEN COALESCE((SELECT SUM(b.stock) FROM harvest_batches b WHERE b.product_id=p.id AND harvest_batch_sellable(b)),0) ELSE p.stock END AS available) s
-      WHERE p.archived_at IS NULL AND p.inventory_type<>'GARDENING_SUPPLY' AND NOT p.legacy_quantity_review AND (p.inventory_type='edible' OR inventory_product_status(p) NOT IN ('Sold','Reserved'))
-        AND (s.available=0 OR (p.inventory_type='edible' AND s.available<=p.low_stock_threshold))
-      UNION ALL SELECT p.name,v.sku,p.inventory_type,v.name,CASE WHEN s.stock IS NULL THEN 'Awaiting Stock Entry' WHEN FLOOR(s.stock::numeric/v.stock_factor)=0 THEN 'Out of Stock' ELSE 'Low Stock' END,FLOOR(s.stock::numeric/v.stock_factor),v.selling_unit FROM supply_variants v JOIN products p ON p.id=v.product_id LEFT JOIN supply_stock_pools s ON s.id=v.pool_id WHERE p.archived_at IS NULL AND v.archived_at IS NULL AND (s.stock IS NULL OR FLOOR(s.stock::numeric/v.stock_factor)<=v.low_stock_threshold)
-    ) SELECT * FROM alerts ORDER BY issue,code,batch`;
     result.tables.push(await table('alerts','Current inventory alerts',[col('product','Product'),col('code','Code'),col('type','Type'),col('batch','Batch'),col('issue','Issue'),col('quantity','Physical / available','number'),col('unit','Unit')],alertSQL,[]));
     result.tables.push(await table('disposals','Confirmed disposals · recording date',[col('created_at','Recorded (PHT)','date'),col('product','Product'),col('code','Code'),col('batch','Batch'),col('quantity','Disposed packs','number'),col('reason','Reason')],
       `SELECT m.created_at,m.product_name AS product,m.product_code AS code,b.batch_code AS batch,GREATEST(0,m.previous_quantity-m.new_quantity) AS quantity,m.reason FROM inventory_movements m LEFT JOIN harvest_batches b ON b.id=m.batch_id WHERE ${movementPeriod} AND m.action='Disposal Confirmed' ORDER BY m.created_at DESC,m.id DESC`));

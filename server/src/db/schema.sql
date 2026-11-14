@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS pending_registrations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE pending_registrations ADD COLUMN IF NOT EXISTS phone TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_pending_registrations_expires_at ON pending_registrations(expires_at);
 
 CREATE TABLE IF NOT EXISTS riders (

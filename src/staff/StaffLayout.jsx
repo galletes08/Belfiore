@@ -8,7 +8,7 @@ import {WorkspaceNavLink} from '../admin/WorkspacePrimitives';
 import {staffApi} from './staffApi';
 import './staffPortal.css';
 
-const links=[['dashboard','Dashboard','Overview & operations',LayoutDashboard],['inventory','Inventory','Products, stock-in & stock-out',Boxes],['orders','Orders','Manage customer orders',ShoppingCart]];
+const links=[['dashboard','Dashboard','Overview & operations',LayoutDashboard],['orders','Orders','Manage customer orders',ShoppingCart],['inventory','Inventory','Products, stock-in & stock-out',Boxes]];
 function Navigation({onClose,mobile}){
  return <nav aria-label={mobile?'Mobile Staff navigation':'Staff navigation'} className="flex-1 space-y-4 overflow-y-auto px-3 py-2"><section><h2 className="mb-2 px-2 text-[9px] font-bold uppercase tracking-[0.22em] text-emerald-300">Main</h2><div className="space-y-1.5">{links.map(([path,label,description,icon])=><WorkspaceNavLink key={path} to={'/staff/'+path} label={label} description={description} icon={icon} onNavigate={onClose}/>)}</div></section><section className="border-t border-white/10 pt-4"><h2 className="mb-2 px-2 text-[9px] font-bold uppercase tracking-[0.22em] text-emerald-300">Account</h2><WorkspaceNavLink to="/staff/profile" label="My Account" description="Profile & account security" icon={UserRound} onNavigate={onClose}/></section></nav>;
 }

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
+import {MemoryRouter} from 'react-router-dom';
 
 test('Live /orders route mounts the refund section outside collapsed details and includes all refund stages',async()=>{
   const app=await fs.readFile(new URL('../../src/App.jsx',import.meta.url),'utf8');
@@ -23,6 +24,22 @@ test('Live /orders route mounts the refund section outside collapsed details and
     for(const status of ['Under Review','Refund Pending','Completed','Rejected'])assert.equal(isReturnRefundOrder({...order,refund:{status}}),true);
     assert.equal(isReturnRefundOrder({status:'Preparing',paymentStatus:'Paid'}),false);
     assert.match(renderToStaticMarkup(createElement(Section,{order:{...order,refundDeadline:null},onUpdated:()=>{}})),/Delivery time is unavailable/);
+  }finally{await vite.close();}
+});
+
+test('Cancellation review UI explains holds, return confirmation and rejection without exposing admin controls to customers',async()=>{
+  const vite=await createServer({configFile:false,root:fileURLToPath(new URL('../../',import.meta.url)),appType:'custom',esbuild:{jsx:'automatic'},server:{middlewareMode:true,watch:null},optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {default:Panel}=await vite.ssrLoadModule('/src/components/CancellationPanel.jsx');
+    const order={id:1,status:'Cancellation Requested',cancellationReview:{stage:'Under Review',dispatched:false}};
+    const render=(value,admin=false)=>renderToStaticMarkup(createElement(Panel,{order:value,admin}));
+    assert.match(render(order),/Order on hold/);assert.doesNotMatch(render(order),/<form/);
+    assert.match(render(order,true),/Approve cancellation/);assert.match(render(order,true),/Reject and resume order/);
+    const returning={...order,cancellationReview:{stage:'Awaiting Return',dispatched:true}};
+    const html=render(returning,true);
+    assert.match(html,/All items have physically returned/);assert.match(html,/Keep all out of stock/);
+    assert.doesNotMatch(html,/Reject and resume order/);
+    assert.match(render({...order,status:'Preparing',cancellationReview:{stage:'Rejected',note:'Courier could not stop delivery'}}),/Courier could not stop delivery/);
   }finally{await vite.close();}
 });
 
@@ -62,5 +79,48 @@ test('Refund UI separates deadline eligibility, customer tracking and admin revi
     assert.match(render(requested),/Communicate with admin/);
     assert.match(render(requested,true),/Communicate with customer/);
     assert.match(render(processing,true),/aria-current="step"/);
+    const startChat=renderToStaticMarkup(createElement(Panel,{order,onUpdated:()=>{},chat:true,initialOpen:true}));
+    assert.match(startChat,/data-action="request"/);
+    assert.match(startChat,/Send concern/);
+    assert.doesNotMatch(startChat,/>Request refund \/ contact admin</);
+    const conversation=renderToStaticMarkup(createElement(Panel,{order:{...requested,refund:{...refund,messages:[{id:'test-reply',sender:'Admin',text:'Please describe the issue.',at:new Date().toISOString()}]}},onUpdated:()=>{},chat:true,initialOpen:true}));
+    assert.match(conversation,/Conversation/);
+    assert.match(conversation,/Return \/ refund details/);
+    assert.match(conversation,/Please describe the issue/);
+    assert.match(conversation,/aria-live="polite"/);
+    assert.match(conversation,/data-action="message"/);
+    const {default:Dock}=await vite.ssrLoadModule('/src/components/RefundChatDock.jsx');
+    const launcher=renderToStaticMarkup(createElement(Dock,{order,onUpdated:()=>{}}));
+    assert.match(launcher,/aria-haspopup="dialog"/);
+    assert.match(launcher,/aria-expanded="false"/);
+    assert.doesNotMatch(launcher,/data-action="request"/);
+    const reopen=renderToStaticMarkup(createElement(Dock,{order:requested,onUpdated:()=>{}}));
+    assert.match(reopen,/Chat with admin \/ view return/);
+    const unread=renderToStaticMarkup(createElement(Dock,{order:{...requested,refund:{...refund,unread_admin_messages:2}},onUpdated:()=>{}}));
+    assert.match(unread,/2 unread replies/);
+    const {default:Bell}=await vite.ssrLoadModule('/src/components/CustomerNotificationBell.jsx');
+    const bell=renderToStaticMarkup(createElement(MemoryRouter,null,createElement(Bell)));
+    assert.match(bell,/Refund notifications, 0 unread/);assert.match(bell,/aria-haspopup="dialog"/);
+    const navbar=await fs.readFile(new URL('../../src/components/Navbar.jsx',import.meta.url),'utf8');
+    assert.match(navbar,/isLoggedIn&&<CustomerNotificationBell/);
+    const {default:Drawer}=await vite.ssrLoadModule('/src/admin/OrderDetailsDrawer.jsx');
+    const adminOverview=createElement(Panel,{admin:true,showMessages:false,order:requested,onUpdated:()=>{}});
+    const adminMessages=createElement(Panel,{admin:true,chat:true,messagesOnly:true,order:requested,onUpdated:()=>{}});
+    const overviewHtml=renderToStaticMarkup(adminOverview),messageHtml=renderToStaticMarkup(adminMessages);
+    assert.match(overviewHtml,/Approve refund/);assert.doesNotMatch(overviewHtml,/data-action="message"/);
+    assert.match(messageHtml,/Customer concern/);assert.match(messageHtml,/data-action="message"/);
+    assert.match(messageHtml,/Add pictures/);assert.match(messageHtml,/image\/jpeg,image\/png,image\/webp/);
+    assert.match(conversation,/Add pictures/);
+    assert.doesNotMatch(messageHtml,/data-action="approve"/);assert.doesNotMatch(messageHtml,/aria-label="Chat sections"/);
+    const cancelled={...requested,status:'Cancelled',deliveredAt:null,refundDeadline:null,refund:{...refund,request_type:'cancellation'}};
+    const cancellationAdmin=renderToStaticMarkup(createElement(Panel,{admin:true,order:cancelled,onUpdated:()=>{}}));
+    assert.match(cancellationAdmin,/name="paymentVerified"/);assert.match(cancellationAdmin,/Approve cancellation refund/);
+    assert.doesNotMatch(cancellationAdmin,/name="returnRequired"/);assert.doesNotMatch(cancellationAdmin,/Reject request/);
+    assert.match(renderToStaticMarkup(createElement(Dock,{order:cancelled,onUpdated:()=>{}})),/Chat with admin \/ view return/);
+    const drawer=renderToStaticMarkup(createElement(Drawer,{order:requested,onClose:()=>{},initialTab:'Messages',overviewContent:adminOverview,messagesContent:adminMessages}));
+    assert.match(drawer,/id="order-tab-Messages"[^>]*aria-selected="true"/);
+    assert.match(drawer,/id="order-panel-Messages"/);
+    const withoutMessages=renderToStaticMarkup(createElement(Drawer,{order:requested,onClose:()=>{}}));
+    assert.doesNotMatch(withoutMessages,/id="order-tab-Messages"/);
   } finally { await vite.close(); }
 });

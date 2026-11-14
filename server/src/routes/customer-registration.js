@@ -43,12 +43,13 @@ export function createCustomerRegistration({db=pool,send=sendAuthEmail}={}) {
     const replacing=register&&(!pending||new Date(pending.expires_at)<new Date());
     const firstName=replacing?req.body.firstName.trim():pending.first_name;
     const lastName=replacing?req.body.lastName.trim():pending.last_name;
+    const phone=replacing?req.body.phone.replace(/[()\s-]/g,''):pending.phone;
     const passwordHash=replacing?await bcrypt.hash(req.body.password,12):pending.password_hash;
     const token=crypto.randomBytes(32).toString('hex');
-    await client.query(`INSERT INTO pending_registrations(first_name,last_name,email,password_hash,token_hash,expires_at,last_attempt_at)
-      VALUES($1,$2,$3,$4,$5,clock_timestamp()+$6*interval '1 minute',clock_timestamp())
-      ON CONFLICT(email) DO UPDATE SET first_name=EXCLUDED.first_name,last_name=EXCLUDED.last_name,password_hash=EXCLUDED.password_hash,
-      token_hash=EXCLUDED.token_hash,expires_at=EXCLUDED.expires_at,last_attempt_at=EXCLUDED.last_attempt_at`,[firstName,lastName,email,passwordHash,digest(token),settings.expiry]);
+    await client.query(`INSERT INTO pending_registrations(first_name,last_name,email,password_hash,token_hash,expires_at,last_attempt_at,phone)
+      VALUES($1,$2,$3,$4,$5,clock_timestamp()+$6*interval '1 minute',clock_timestamp(),$7)
+      ON CONFLICT(email) DO UPDATE SET phone=EXCLUDED.phone,first_name=EXCLUDED.first_name,last_name=EXCLUDED.last_name,password_hash=EXCLUDED.password_hash,
+      token_hash=EXCLUDED.token_hash,expires_at=EXCLUDED.expires_at,last_attempt_at=EXCLUDED.last_attempt_at`,[firstName,lastName,email,passwordHash,digest(token),settings.expiry,phone]);
     if(settings.ready)delivery={to:email,subject:'Verify your Belfiore account',text:`Verify your pending Belfiore registration: ${settings.origin}/verify-email#token=${token}\nThis single-use link expires in ${settings.expiry} minutes. If you did not request this, ignore this email.`};
    }
    await client.query('COMMIT');
@@ -69,7 +70,7 @@ export function createCustomerRegistration({db=pool,send=sendAuthEmail}={}) {
    await client.query('BEGIN');
    const pending=(await client.query('DELETE FROM pending_registrations WHERE token_hash=$1 AND expires_at>clock_timestamp() RETURNING *',[digest(token)])).rows[0];
    if(!pending){await client.query('ROLLBACK');return res.status(400).json({error:'This verification link is invalid or has expired.'});}
-   await client.query(`INSERT INTO users(first_name,last_name,email,password_hash,role) VALUES($1,$2,$3,$4,'customer')`,[pending.first_name,pending.last_name,pending.email,pending.password_hash]);
+   await client.query(`INSERT INTO users(first_name,last_name,email,password_hash,role,customer_profile) VALUES($1,$2,$3,$4,'customer',jsonb_build_object('phone',$5::text))`,[pending.first_name,pending.last_name,pending.email,pending.password_hash,pending.phone]);
    await client.query('COMMIT');res.json({message:'Email verified. Your customer account is ready. Please sign in.'});
   }catch(e){await client.query('ROLLBACK');if(e.code==='23505')return res.status(400).json({error:'This verification link is invalid or has expired.'});throw e;}finally{client.release();}
  });

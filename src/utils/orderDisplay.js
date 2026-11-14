@@ -21,13 +21,14 @@ export function orderTimeline(order) {
   // Snapshots are not a complete audit log; do not infer missing intermediate states.
   return [
     ['Order Placed',order.createdAt,'Customer','Checkout recorded'],
-    ['Order Confirmed',order.adminConfirmedAt,'Belfiore Team','Confirmation recorded'],
+    ['Order Confirmed',order.adminConfirmedAt,order.confirmedBy?`${order.confirmedBy.name} · ${order.confirmedBy.role==='staff'?'Staff':'Admin'}`:'Not recorded','Confirmation recorded'],
     ['Online Payment Verified',order.paymongoPaidAt,'Payment system','Verified payment timestamp'],
     ['Rider Assigned',order.driverAssignedAt,'Not recorded','Rider assignment timestamp'],
     ['Rider Accepted',order.driverAcceptedAt,'Assigned rider','Rider acceptance recorded'],
     ['Cancellation Requested',order.cancellationRequestedAt,'Customer',order.cancelReason],
     ['Cancelled',order.cancelledAt,order.cancelledBy || 'Not recorded',order.cancelReason],
-    [order.status,order.statusUpdatedAt,'Not recorded','Latest recorded status snapshot; earlier transitions are not available'],
+    ...((order.processingHistory||[]).map(event=>[event.action,event.at,event.actor,event.description])),
+    ...((order.processingHistory||[]).length?[]:[[order.status,order.statusUpdatedAt,'Not recorded','Latest recorded status snapshot; earlier transitions are not available']]),
   ].filter(([,time])=>time && !Number.isNaN(Date.parse(time))).sort((a,b)=>Date.parse(a[1])-Date.parse(b[1]));
 }
 // Payment alone is not administrator acceptance of the order request.

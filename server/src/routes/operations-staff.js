@@ -1,3 +1,4 @@
+import {ensureSystemLogs} from '../utils/systemLogs.js';
 import {registerStaffPhoto} from './staff-photo.js';
 import {staffPhotoUrl} from '../utils/storage.js';
 import {orderSummary} from '../../../shared/orderSummary.js';
@@ -25,12 +26,12 @@ const ownProfile=`SELECT id,first_name,last_name,username,email,role,status,crea
 export const eligibleOrderSql=`o.status='Preparing' AND o.admin_confirmed_at IS NOT NULL AND o.shipping_status='Confirmed'
  AND (o.payment_method='COD' OR (o.payment_method='ONLINE' AND o.payment_status='Paid'))
  AND o.inventory_restored_at IS NULL AND o.inventory_reconciliation_reason IS NULL AND harvest_order_sellable(o.id)`;
-function route(fn){return async(req,res)=>{try{res.set('Cache-Control','no-store');res.json(await fn(req));}catch(e){res.status(e.code==='23505'?409:e.status||500).json({error:e.code==='23505'?'Username or email already exists.':e.status?e.message:'Unable to complete this operation.'});}};}
+function route(fn){return async(req,res)=>{try{res.set('Cache-Control','no-store');await ensureSystemLogs(pool);res.json(await fn(req));}catch(e){res.status(e.code==='23505'?409:e.status||500).json({error:e.code==='23505'?'Username or email already exists.':e.status?e.message:'Unable to complete this operation.'});}};}
 async function transaction(fn){const c=await pool.connect();try{await c.query('BEGIN');const value=await fn(c);await c.query('COMMIT');return value;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
-async function activeActor(c,req){const u=(await c.query('SELECT status,auth_version FROM users WHERE id=$1 FOR SHARE',[req.operationsUser.userId])).rows[0];if(!u||u.status!=='active'||Number(u.auth_version)!==Number(req.operationsUser.sessionVersion||0))throw inventoryError('Session revoked',401);}
+async function activeActor(c,req){const u=(await c.query('SELECT status,auth_version FROM users WHERE id=$1 FOR SHARE',[req.operationsUser.userId])).rows[0];if(!u||u.status!=='active'||Number(u.auth_version)!==Number(req.operationsUser.sessionVersion||0))throw inventoryError('Session revoked',401);await c.query("SELECT set_config('delivery.actor',$1,true)",[operationsActor(req)]);}
 
 async function orders(shipments=false,overview=false){return (await pool.query(`SELECT o.id,o.created_at,o.status,o.delivery_mode,o.customer_name AS recipient,o.mobile_num AS phone,
- ${overview?`o.updated_at,o.updated_at::text AS assignment_version,o.rider_id,o.driver_accepted_at,o.driver_location_updated_at,o.shipping_status,o.total_amount,o.subtotal_amount,o.shipping_fee,o.admin_confirmed_at,o.payment_status,o.payment_method,to_jsonb(o)->>'cod_status' AS cod_status,o.gmail,o.inventory_reconciliation_reason,(o.inventory_reconciliation_reason IS NOT NULL) AS has_reconciliation,(${eligibleOrderSql}) AS operational_eligible,`:''}
+ ${overview?`o.updated_at,o.updated_at::text AS assignment_version,o.rider_id,o.driver_accepted_at,o.driver_location_updated_at,o.shipping_status,o.total_amount,o.subtotal_amount,o.shipping_fee,o.admin_confirmed_at,o.confirmed_by,(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',e.id,'action',e.action,'actor',e.actor,'description',e.description,'status',e.status,'at',e.occurred_at) ORDER BY e.occurred_at,e.id),'[]'::jsonb) FROM system_order_events e WHERE e.order_id=o.id AND e.event_type IN ('order','cancellation')) AS processing_history,o.payment_status,o.payment_method,to_jsonb(o)->>'cod_status' AS cod_status,o.gmail,o.cancel_reason,o.cancellation_requested_at,o.cancelled_at,o.inventory_reconciliation_reason,(o.inventory_reconciliation_reason IS NOT NULL) AS has_reconciliation,(${eligibleOrderSql}) AS operational_eligible,`:''}
  o.location AS address,o.courier_name,o.tracking_code,o.tracking_status,
  f.stage,f.version,f.checklist,f.verified_items,f.notes,f.handler_id,f.started_at,f.packed_at,f.ready_at,
  CONCAT_WS(' ',u.first_name,u.last_name) AS handler_name,

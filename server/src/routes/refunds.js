@@ -19,6 +19,12 @@ export function ensureRefundSchema() {
         await client.query('SELECT pg_advisory_xact_lock(71600401)');
         await client.query(sql);
         await client.query(await fs.readFile(new URL('../db/migrations/024_refund_workflow.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/025_customer_refund_notifications.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/026_refund_message_images.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/027_cancelled_order_refunds.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/029_cancellation_review.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/030_resolved_refund_reconciliation.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/031_refund_shipping_policy.sql',import.meta.url),'utf8'));
         await client.query('COMMIT');
       } catch (error) {
         await client.query('ROLLBACK').catch(()=>{});

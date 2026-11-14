@@ -39,9 +39,9 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
   const {default:Inventory}=await vite.ssrLoadModule('/src/staff/StaffInventory.jsx');
   const {default:AdminOrderDetails}=await vite.ssrLoadModule('/src/admin/OrderDetailsDrawer.jsx');
   await t.test('Existing Admin order drawer displays the actual shared preparation stage, handler and notes',()=>{
-   const order={id:1,orderCode:'ORD-001',status:'Preparing',paymentMethod:'COD',paymentStatus:'Unpaid',deliveryMode:'rider',items:[],totalAmount:130,subtotalAmount:130,shippingFee:0,preparationStatus:'Packed',preparation:{handlerId:26,handlerName:'Operations Staff',stage:'Packed',notes:'Verified correct unique plant and quantities',startedAt:'2026-10-26T01:00:00Z',packedAt:'2026-10-26T01:05:00Z'}};
+   const order={id:1,orderCode:'ORD-001',status:'Preparing',paymentMethod:'COD',paymentStatus:'Unpaid',deliveryMode:'rider',items:[],totalAmount:130,subtotalAmount:130,shippingFee:0,confirmedBy:{name:'Confirming Admin',role:'admin',userId:1},adminConfirmedAt:'2026-10-26T01:00:00Z',preparationStatus:'Packed',preparation:{handlerId:26,handlerName:'Operations Staff',stage:'Packed',notes:'Verified correct unique plant and quantities',startedAt:'2026-10-26T01:00:00Z',packedAt:'2026-10-26T01:05:00Z'}};
    const html=renderToStaticMarkup(createElement(AdminOrderDetails,{order,onClose:()=>{}}));
-   for(const text of ['Preparation Details','Packed','Operations Staff','Verified correct unique plant and quantities'])assert.ok(html.includes(text),text);
+   for(const text of ['Order Confirmation','Confirmed by','Confirming Admin','Admin','Preparation Details','Packed','Operations Staff','Verified correct unique plant and quantities'])assert.ok(html.includes(text),text);
    assert.ok(!html.includes('Payment: Paid'));
   });
   const {default:ProductCreate}=await vite.ssrLoadModule('/src/staff/StaffProductCreate.jsx');
@@ -62,7 +62,7 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
    const form=renderToStaticMarkup(createElement(ProductCreate,{refresh:()=>{},onClose:()=>{}}));
    for(const text of ['Succulent','Lettuce','Gardening Supply','Selling price','Product image','Add Product'])assert.ok(form.includes(text));
    const recovery=renderToStaticMarkup(createElement(ProductCreate,{initialSupplyId:99,refresh:()=>{},onClose:()=>{}}));assert.match(recovery,/Loading product setup/);assert.ok(!recovery.includes('Product name'));
-   const accepted=renderToStaticMarkup(createElement(OrderActions,{order:{status:'Pending',payment_method:'COD',shipping_status:'Confirmed'},refresh:()=>{},onError:()=>{}}));assert.match(accepted,/Accept Order/);
+   const accepted=renderToStaticMarkup(createElement(OrderActions,{order:{status:'Pending',payment_method:'COD',shipping_status:'Confirmed'},refresh:()=>{},onError:()=>{}}));assert.match(accepted,/Confirm Order/);
    const assignment=renderToStaticMarkup(createElement(OrderActions,{order:{status:'Preparing',operational_eligible:true,delivery_mode:'logistics'},refresh:()=>{},onError:()=>{}}));
    assert.equal(assignment,'');
   });
@@ -87,12 +87,12 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
    for(const text of ['Preparation &amp; Packing','To Prepare','Packing checklist','Mark Packed','Preparation notes','Correct products picked','type="checkbox"','Assign delivery','Save Delivery Assignment','Confirm COD Payment Received','View Delivery History'])assert.ok(!html.includes(text),text);
    const list=renderStaff(createElement(Orders,{orders:[raw],refresh:()=>{},onError:()=>{}}));
    assert.match(list,/View Details/);assert.ok(!list.includes('Packing checklist'));assert.ok(!list.includes('<dialog'));assert.match(list,/min-w-\[850px\]/);
-   const pending=renderToStaticMarkup(createElement(StaffDetails,{order:operationalOrderDisplay({...raw,status:'Pending'}),refresh:()=>{},onError:()=>{},onClose:()=>{}}));assert.match(pending,/Accept Order/);assert.ok(!pending.includes('Confirm Order'));
+   const pending=renderToStaticMarkup(createElement(StaffDetails,{order:operationalOrderDisplay({...raw,status:'Pending'}),refresh:()=>{},onError:()=>{},onClose:()=>{}}));assert.match(pending,/Confirm Order/);assert.ok(!pending.includes('Accept Order'));
    const delivered=renderToStaticMarkup(createElement(StaffDetails,{order:operationalOrderDisplay({...raw,status:'Delivered',payment_status:'Paid',cod_status:'Remittance Pending',delivery_mode:'logistics'}),refresh:()=>{},onError:()=>{},onClose:()=>{}}));assert.ok(!delivered.includes('Confirm COD Payment Received'));assert.ok(!delivered.includes('Packing checklist'));
   });
   await t.test('Staff inventory matches Admin summary/table hierarchy with read-only prices and permitted stock actions',()=>{
    const html=renderStaff(createElement(Inventory,{products:inventoryFixture,refresh:()=>{},stockFormComponent:()=>null,activityComponent:()=>null}));
-   for(const text of ['Inventory Management','Total Products','Available Succulents','Available Lettuce Packs','Needs Attention','Inventory Alerts','Search products','Inventory filter','Product Code','Available Quantity','Stock actions for','Add Product','per 400g pack'])assert.ok(html.includes(text),text);
+   for(const text of ['Inventory Management','Total Products','Available Succulents','Available Lettuce Packs','Needs Attention','Inventory Alerts','Search products','Quick filter','Advanced Filters','Product Code','Available Quantity','Stock actions for','Add Product','per 400g pack'])assert.ok(html.includes(text),text);
    assert.match(html,/<table/);assert.match(html,/overflow-x-auto/);assert.match(html,/1 kg: 2 Bag/);assert.match(html,/2.5 kg: 9 Bag/);
    for(const forbidden of ['Stock Correction','>Edit</button>','>Archive</button>','>Restore</button>'])assert.ok(!html.includes(forbidden));
    const unfinished=renderStaff(createElement(Inventory,{products:[{...inventoryFixture[2],can_initialize_stock:true,variants:[]}],refresh:()=>{},stockFormComponent:()=>null,activityComponent:()=>null}));assert.match(unfinished,/Configure New Supply/);
@@ -114,7 +114,7 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
   const {default:Account}=await vite.ssrLoadModule('/src/staff/StaffAccount.jsx');
   await t.test('Dashboard uses actual supplied totals, shared order rows, inventory alerts and safe quick links',()=>{
    const html=renderStaff(createElement(Dashboard,{data:{summary:{total:23,pending:2,progress:4,delivered:17},orders:[{id:72,recipient:'Customer',status:'Preparing',payment_status:'Unpaid',payment_method:'COD',total_amount:2500,created_at:'2026-10-26T08:00:00Z'}],alerts:[{productId:2,name:'Romaine',status:'Low Stock'}],activity:[{id:'a1',action:'Stock In',created_at:'2026-10-26T08:00:00Z'}]},refresh:()=>{},busy:false}));
-   for(const text of ['Total Orders','23','Pending Action','In Progress','Delivered','17','Recent operational orders','ORD-072','Inventory Alerts','Romaine','Recent Staff Activity','Quick Actions'])assert.ok(html.includes(text),text);
+   for(const text of ['Total Orders','23','Pending Action','In Progress','Delivered','17','Recent Orders','ORD-072','Inventory Alerts','Romaine','Recent Staff Activity','Quick Actions'])assert.ok(html.includes(text),text);
    assert.ok(!html.includes('Sales'));assert.ok(!html.includes('/admin/'));assert.ok(!html.includes('Packing'));
    const empty=renderStaff(createElement(Dashboard,{data:{summary:{total:0,pending:0,progress:0,delivered:0},orders:[],alerts:[],activity:[]},refresh:()=>{},busy:false}));assert.match(empty,/No orders recorded/);assert.match(empty,/No inventory issues requiring attention/);
   });

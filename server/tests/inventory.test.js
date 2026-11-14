@@ -753,7 +753,7 @@ test('PostgreSQL inventory and existing order integration', { skip: !process.env
       const transit={status:'Out for Delivery',deliveryMode:'logistics',courierName:'LBC',trackingCode:'MANUAL-LBC-123',trackingStatus:'In Transit',deliveryNotes:'Courier accepted parcel'};
       assert.equal((await patch(transit)).status,200);assert.equal((await patch(transit)).status,200);
       const history=await request(`/api/admin/orders/${order.id}/delivery-history`);
-      assert.equal(history.status,200);assert.equal(history.body.total,2);
+      assert.equal(history.status,200);assert.equal(history.body.total,3);
       assert.equal(history.body.entries[0].previous_status,'Packed');assert.equal(history.body.entries[0].new_status,'In Transit');
       assert.equal(history.body.entries[0].actor,'Admin #124');assert.equal(history.body.entries[0].notes,'Courier accepted parcel');assert.ok(history.body.entries[0].created_at);
       assert.equal((await patch({...transit,status:'Preparing',trackingStatus:'Packed'})).status,409);
@@ -1027,6 +1027,8 @@ test('PostgreSQL inventory and existing order integration', { skip: !process.env
       assert.equal((await request('/api/admin/logs','GET',undefined,'rider')).status,403);
       assert.equal((await request('/api/admin/logs','GET',undefined,'customer')).status,403);
     });
+    const {checkSystemLogs}=await import('./systemLogChecks.js');
+    await checkSystemLogs({t,pool,request});
     const {checkLettuceQuantity}=await import('./lettuceQuantityChecks.js');
     await checkLettuceQuantity({t,pool,request,create,checkout,base,token,originalFetch,webhook,expireReservations});
   } finally {

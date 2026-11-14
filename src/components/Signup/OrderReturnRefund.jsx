@@ -1,4 +1,4 @@
-import RefundPanel from '../RefundPanel';
+import RefundChatDock from '../RefundChatDock';
 
 export function isReturnRefundOrder(order) {
   return Boolean(order.refund) || order.status==='Delivered'
@@ -6,6 +6,6 @@ export function isReturnRefundOrder(order) {
     || ['Cancellation Requested','Refunded','Returned'].includes(order.status);
 }
 
-export default function OrderReturnRefund({order,onUpdated}) {
-  return <RefundPanel order={order} onUpdated={onUpdated}/>;
+export default function OrderReturnRefund({order,onUpdated,openRequestKey}) {
+  return <RefundChatDock order={order} onUpdated={onUpdated} openRequestKey={openRequestKey}/>;
 }

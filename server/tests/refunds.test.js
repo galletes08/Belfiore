@@ -64,8 +64,8 @@ test('Refund lifecycle, access controls, immutable delivery time and deadline en
     async function request(order,{role='customer',email='owner@example.test',body,reason='The item arrived damaged',path='refund',adminEndpoint=role==='admin',photos=[],proof=false}={}) {
       const form=new FormData(); form.set('reason',reason); form.set('itemIds',JSON.stringify([order.item]));
       for (const photo of photos) form.append('photos',new Blob([photo.buffer],{type:photo.type}),photo.name);
-      const multipart=proof&&body;
-      if(multipart){for(const [key,value]of Object.entries(body))form.set(key,String(value));form.delete('reason');form.delete('itemIds');form.set('proof',new Blob([proofImage],{type:'image/png'}),'receipt.png');}
+      const multipart=body&&(proof||photos.length);
+      if(multipart){for(const [key,value]of Object.entries(body))form.set(key,String(value));form.delete('reason');form.delete('itemIds');if(proof)form.set('proof',new Blob([proofImage],{type:'image/png'}),'receipt.png');}
       if(body&&!adminEndpoint&&path==='refund')path='refund/actions';
       const result=await fetch(`${base}/api/${adminEndpoint?'admin/':''}orders/${order.id}/${path}`,{method:'POST',headers:{Authorization:'Bearer '+jwt.sign({role,email,userId:1},process.env.JWT_SECRET),...(body&&!multipart?{'Content-Type':'application/json'}:{})},body:body&&!multipart?JSON.stringify(body):form});
       return {status:result.status,data:await result.json()};
@@ -76,6 +76,76 @@ test('Refund lifecycle, access controls, immutable delivery time and deadline en
     async function verifyDetails(order,payoutVersion=1) {
       return request(order,{role:'admin',body:{action:'verify-details',payoutVersion,confirmed:true}});
     }
+    await t.test('Admin replies create private persistent customer notifications with bounded read receipts',async()=>{
+      const concern=await fixture();await request(concern);
+      const headers=(role='customer',email='owner@example.test')=>({Authorization:'Bearer '+jwt.sign({role,email,userId:1},process.env.JWT_SECRET),'Content-Type':'application/json'});
+      async function list(role='customer',email='owner@example.test'){
+        const response=await fetch(base+'/api/customer/refund-notifications',{headers:headers(role,email)});
+        return {status:response.status,data:await response.json()};
+      }
+      async function read(messageId,email='owner@example.test'){
+        return fetch(base+`/api/orders/${concern.id}/refund/messages/read`,{method:'POST',headers:headers('customer',email),body:JSON.stringify({messageId})});
+      }
+      assert.equal((await list()).data.unread,0);
+      await request(concern,{body:{action:'message',message:'Customer clarification'}});
+      assert.equal((await list()).data.unread,0);
+      let reply=await request(concern,{role:'admin',body:{action:'message',message:'Please verify the affected item.'}});
+      assert.equal(reply.status,200);
+      const first=reply.data.refund.messages.at(-1).id;
+      assert.equal(reply.data.refund.unread_admin_messages,1);
+      reply=await request(concern,{role:'admin',body:{action:'message',message:'We will review your evidence.'}});
+      assert.equal(reply.data.refund.unread_admin_messages,2);
+      let notices=await list();assert.equal(notices.data.unread,2);assert.equal(notices.data.notifications.length,2);
+      assert.equal(notices.data.notifications[0].orderId,Number(concern.id));
+      assert.equal(JSON.stringify(notices.data).includes('Please verify'),false);
+      const another=await list('customer','another@example.test');assert.deepEqual(another.data,{unread:0,notifications:[]});
+      assert.equal((await list('staff')).status,403);assert.equal((await list('admin')).status,403);
+      assert.equal((await fetch(base+'/api/customer/refund-notifications')).status,401);
+      assert.equal((await read(first,'another@example.test')).status,404);
+      assert.equal((await read(first)).status,200);assert.equal((await list()).data.unread,1);
+      // A stale read marker must not clear a newer reply that has not been viewed.
+      reply=await request(concern,{role:'admin',body:{action:'message',message:'New reply after the read marker.'}});
+      const latest=reply.data.refund.messages.at(-1).id;
+      assert.equal((await read(first)).status,200);assert.equal((await list()).data.unread,2);
+      assert.equal((await read(latest)).status,200);notices=await list();assert.equal(notices.data.unread,0);
+      assert.ok(notices.data.notifications.every(notification=>notification.readAt));
+      assert.equal((await read(latest)).status,200);assert.equal((await list()).data.unread,0);
+      assert.equal((await read('invalid-id')).status,400);
+    });
+    await t.test('Customer and admin can send private chat pictures with validation, rollback and notifications',async()=>{
+      const imageOrder=await fixture();await request(imageOrder);
+      const photo={buffer:proofImage,type:'image/png',name:'chat.png'};
+      let result=await request(imageOrder,{body:{action:'message',message:''},photos:[photo]});
+      assert.equal(result.status,200,JSON.stringify(result));
+      assert.equal(result.data.refund.messages.at(-1).text,'');
+      assert.equal(result.data.refund.messages.at(-1).sender,'Customer');
+      assert.equal(result.data.refund.messages.at(-1).attachments.length,1);
+      result=await request(imageOrder,{role:'admin',body:{action:'message',message:'Please check this picture.'},photos:[photo,photo]});
+      assert.equal(result.status,200,JSON.stringify(result));
+      const message=result.data.refund.messages.at(-1);
+      assert.equal(message.sender,'Admin');assert.equal(message.attachments.length,2);
+      assert.equal(result.data.refund.unread_admin_messages,1);
+      const url=base+`/api/orders/${imageOrder.id}/refund/messages/attachments/${message.attachments[0].id}`;
+      for(const [role,email,status]of [['customer','owner@example.test',200],['admin','admin@example.test',200],['customer','other@example.test',404],['staff','staff@example.test',403],['rider','rider@example.test',403]]){
+        const response=await fetch(url,{headers:{Authorization:'Bearer '+jwt.sign({role,email,userId:1},process.env.JWT_SECRET)}});
+        assert.equal(response.status,status);
+        if(status===200){assert.match(response.headers.get('content-type'),/image\/jpeg/);assert.equal(response.headers.get('cache-control'),'no-store');assert.equal((await sharp(Buffer.from(await response.arrayBuffer())).metadata()).format,'jpeg');}
+      }
+      assert.equal((await fetch(url)).status,401);
+      const another=await fixture();
+      const mismatched=await fetch(base+`/api/orders/${another.id}/refund/messages/attachments/${message.attachments[0].id}`,{headers:{Authorization:'Bearer '+jwt.sign({role:'customer',email:'owner@example.test'},process.env.JWT_SECRET)}});
+      assert.equal(mismatched.status,404);
+      const imageCount=async()=>Number((await pool.query('SELECT COUNT(*) FROM refund_message_images WHERE order_id=$1',[imageOrder.id])).rows[0].count);
+      assert.equal(await imageCount(),3);
+      assert.equal((await request(imageOrder,{body:{action:'message',message:'Invalid image bytes'},photos:[photo,{buffer:Buffer.from('fake image'),type:'image/jpeg',name:'fake.jpg'}]})).status,400);
+      assert.equal(await imageCount(),3);
+      assert.equal((await request(imageOrder,{body:{action:'message',message:'Too many pictures'},photos:[photo,photo,photo,photo]})).status,400);
+      assert.equal((await request(imageOrder,{body:{action:'message',message:'Wrong file type'},photos:[{buffer:Buffer.from('<html>'),type:'text/html',name:'bad.html'}]})).status,400);
+      assert.equal((await request(imageOrder,{body:{action:'message',message:'Too large'},photos:[{buffer:Buffer.alloc(5*1024*1024+1),type:'image/png',name:'large.png'}]})).status,400);
+      assert.equal((await request(imageOrder,{email:'other@example.test',body:{action:'message',message:'Unauthorized'},photos:[photo]})).status,404);
+      assert.equal((await request(imageOrder,{body:{action:'message',message:''}})).status,400);
+      assert.equal(await imageCount(),3);
+    });
     await t.test('Customer/admin concern messages are private and do not expire with the initial window',async()=>{
       const conversation=await fixture();
       assert.equal((await request(conversation)).status,201);
@@ -158,6 +228,167 @@ test('Refund lifecycle, access controls, immutable delivery time and deadline en
       const migrated=(await pool.query('SELECT stage,payout_details,completed_at FROM order_refunds WHERE order_id=$1',[bank.id])).rows[0];
       assert.deepEqual(migrated,saved);
       const closed=await request(bank,{body:{action:'message',message:'Closed request mutation'}});assert.equal(closed.status,409);
+    });
+    async function cancellableFixture(paid=true){
+      const order=(await pool.query(`INSERT INTO orders(customer_name,gmail,status,payment_method,payment_status,total_amount,paymongo_payment_id,paymongo_paid_at)
+        VALUES('Cancellation Test','owner@example.test','Pending','ONLINE',$1,100,$2,$3) RETURNING *`,[paid?'Paid':'Unpaid',paid?'pay_test_cancel_'+crypto.randomUUID():null,paid?new Date():null])).rows[0];
+      const item=(await pool.query("INSERT INTO order_items(order_id,product_name,qty,unit_price,line_total) VALUES($1,'Cancelled plant',1,100,100) RETURNING id",[order.id])).rows[0];
+      return {...order,item:Number(item.id)};
+    }
+    async function cancelAsAdmin(order){
+      const response=await fetch(base+`/api/admin/orders/${order.id}`,{method:'PATCH',headers:{Authorization:'Bearer '+jwt.sign({role:'admin',userId:1},process.env.JWT_SECRET),'Content-Type':'application/json'},body:JSON.stringify({status:'Cancelled',cancelReason:'Ordered by mistake'})});
+      return {status:response.status,data:await response.json()};
+    }
+    await t.test('Paid customer cancellation holds fulfillment, requires admin review and creates one refund',async()=>{
+      const order=await cancellableFixture();
+      assert.equal((await request(order,{path:'cancel',email:'another@example.test',body:{reason:'Ordered by mistake'}})).status,403);
+      const result=await request(order,{path:'cancel',body:{reason:'Ordered by mistake'}});
+      assert.equal(result.status,200,JSON.stringify(result));
+      assert.equal(result.data.status,'Cancellation Requested');assert.equal(result.data.refund,null);
+      assert.equal(result.data.paymentStatus,'Paid');assert.equal(result.data.inventoryRestoredAt,null);
+      const dispatch=await fetch(base+`/api/admin/orders/${order.id}`,{method:'PATCH',headers:{Authorization:'Bearer '+jwt.sign({role:'admin',userId:1},process.env.JWT_SECRET),'Content-Type':'application/json'},body:JSON.stringify({status:'Preparing'})});
+      assert.equal(dispatch.status,409,await dispatch.text());
+      const review={action:'approve',note:'Payment checked; cancellation accepted',expectedRequestedAt:result.data.cancellationReview.requestedAt};
+      assert.equal((await request(order,{role:'customer',adminEndpoint:true,path:'cancellation',body:review})).status,403);
+      assert.equal((await request(order,{role:'admin',path:'cancellation',body:{...review,expectedRequestedAt:'stale'}})).status,409);
+      const repeated=await request(order,{path:'cancel',body:{reason:'Repeated click'}});
+      assert.deepEqual(repeated.data.cancellationReview,result.data.cancellationReview);
+      const attempts=await Promise.all([request(order,{role:'admin',path:'cancellation',body:review}),request(order,{role:'admin',path:'cancellation',body:review})]);
+      assert.deepEqual(attempts.map(value=>value.status).sort(),[200,409]);
+      const approved=attempts.find(value=>value.status===200);
+      assert.equal(approved.status,200,JSON.stringify(approved));assert.equal(approved.data.status,'Cancelled');
+      assert.equal(approved.data.refund.request_type,'cancellation');assert.equal(approved.data.paymentStatus,'Refund Pending');
+      assert.equal((await request(order,{role:'admin',path:'cancellation',body:review})).status,409);
+      assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM order_refunds WHERE order_id=$1',[order.id])).rows[0].n,1);
+    });
+    await t.test('Shipped cancellation waits for physical return; rejection resumes original shipment and damaged goods stay out of stock',async()=>{
+      for(const restock of [true,false]){
+        const order=await cancellableFixture();
+        const product=(await pool.query("INSERT INTO products(name,price,stock,sold_at) VALUES('Returned cancellation plant',100,0,NOW()) RETURNING id",[])).rows[0];
+        await pool.query('UPDATE order_items SET product_id=$2 WHERE order_id=$1',[order.id,product.id]);
+        await pool.query("UPDATE orders SET status='Out for Delivery',tracking_status='In Transit' WHERE id=$1",[order.id]);
+        const driverToken=crypto.randomUUID();
+        await pool.query('UPDATE orders SET driver_access_token=$2 WHERE id=$1',[order.id,driverToken]);
+        let result=await request(order,{path:'cancel',body:{reason:'Please stop delivery'}});
+        assert.equal(result.status,200,JSON.stringify(result));
+        const driver=await fetch(base+`/api/driver/orders/${driverToken}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({acceptOrder:true})});
+        assert.equal(driver.status,409,await driver.text());
+        let review={action:'reject',note:'Courier could not stop delivery',expectedRequestedAt:result.data.cancellationReview.requestedAt};
+        result=await request(order,{role:'admin',path:'cancellation',body:review});
+        assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.status,'Out for Delivery');
+        assert.equal(result.data.trackingStatus,'In Transit');assert.equal(result.data.cancellationReview.stage,'Rejected');
+        result=await request(order,{path:'cancel',body:{reason:'Courier can now return the order'}});
+        review={action:'approve',note:'Courier agreed to return all items',expectedRequestedAt:result.data.cancellationReview.requestedAt};
+        result=await request(order,{role:'admin',path:'cancellation',body:review});
+        assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.cancellationReview.stage,'Awaiting Return');
+        assert.equal(result.data.status,'Cancellation Requested');assert.equal(result.data.refund,null);assert.equal(result.data.inventoryRestoredAt,null);
+        assert.equal((await pool.query('SELECT stock FROM products WHERE id=$1',[product.id])).rows[0].stock,0);
+        assert.equal((await cancelAsAdmin(order)).status,409);
+        assert.equal((await request(order,{role:'admin',path:'cancellation',body:{...review,action:'return-received'}})).status,409);
+        result=await request(order,{role:'admin',path:'cancellation',body:{...review,action:'return-received',deliveryStopped:true,itemsReceived:true,restock}});
+        assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.status,'Cancelled');
+        assert.equal(result.data.refund.request_type,'cancellation');
+        assert.equal((await pool.query('SELECT stock FROM products WHERE id=$1',[product.id])).rows[0].stock,restock?1:0);
+        if(restock)assert.ok(result.data.inventoryRestoredAt);
+        else {assert.equal(result.data.inventoryRestoredAt,null);assert.match(result.data.inventoryReconciliationReason,/held out/);}
+      }
+    });
+    await t.test('Existing cancelled paid orders are backfilled once without inventing approval or payment',async()=>{
+      const old=await cancellableFixture();
+      await pool.query('ALTER TABLE orders DISABLE TRIGGER cancelled_order_refund');
+      await pool.query("UPDATE orders SET status='Cancelled',payment_status='Refund Pending',cancel_reason='Ordered by mistake',cancelled_at=NOW()-interval '10 days' WHERE id=$1",[old.id]);
+      await pool.query('ALTER TABLE orders ENABLE TRIGGER cancelled_order_refund');
+      const migration=await fs.readFile(new URL('../src/db/migrations/027_cancelled_order_refunds.sql',import.meta.url),'utf8');
+      await pool.query(migration);await pool.query(migration);
+      const rows=(await pool.query('SELECT * FROM order_refunds WHERE order_id=$1',[old.id])).rows;
+      assert.equal(rows.length,1);assert.equal(rows[0].request_type,'cancellation');assert.equal(rows[0].stage,'Under Review');
+      assert.equal(rows[0].amount,null);assert.equal(rows[0].return_required,false);assert.equal(rows[0].completed_at,null);
+      assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM admin_notifications WHERE order_id=$1 AND event_key=$2",[old.id,'cancellation-refund:'+old.id])).rows[0].n,1);
+      assert.equal((await request(old,{body:{action:'message',message:'Please help with the cancellation refund.'}})).status,200);
+    });
+    await t.test('Paid cancellation automatically enters admin review and completes full or partial refund without return',async()=>{
+      for(const amount of [100,50]){
+        const cancelled=await cancellableFixture();
+        let result=await cancelAsAdmin(cancelled);
+        assert.equal(result.status,200,JSON.stringify(result));
+        assert.equal(result.data.status,'Cancelled');assert.equal(result.data.paymentStatus,'Refund Pending');
+        assert.equal(result.data.refund.request_type,'cancellation');assert.equal(result.data.refund.stage,'Under Review');assert.equal(result.data.deliveredAt,null);
+        const paymentWarning='Payment amount mismatch, released reservation, or held harvest batch; manual reconciliation/refund required';
+        await pool.query('UPDATE orders SET inventory_reconciliation_reason=$2 WHERE id=$1',[cancelled.id,paymentWarning]);
+        assert.equal((await paymentDetails(cancelled)).status,409);
+        const approval={action:'approve',amount,note:'Verified received payment; refund includes recorded charges',returnRequired:false};
+        assert.equal((await request(cancelled,{role:'admin',body:approval})).status,400);
+        assert.equal((await request(cancelled,{role:'admin',body:{...approval,paymentVerified:true,returnRequired:true}})).status,400);
+        assert.equal((await request(cancelled,{role:'admin',body:{action:'reject',note:'Dismiss this paid cancellation'}})).status,409);
+        result=await request(cancelled,{role:'admin',body:{...approval,paymentVerified:true}});
+        assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.refund.stage,'Awaiting Payment Details');
+        assert.equal(result.data.refund.return_required,false);
+        assert.equal((await request(cancelled,{body:{action:'return-details',details:'Should not require a return'}})).status,409);
+        assert.equal((await paymentDetails(cancelled,'GCash')).status,200);
+        assert.equal((await verifyDetails(cancelled)).status,200);
+        result=await request(cancelled,{role:'admin',body:{action:'complete',reference:'TEST-CANCEL-'+amount,confirmed:true},proof:true});
+        assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.status,'Cancelled');
+        assert.equal(result.data.paymentStatus,amount===100?'Refunded':'Paid');
+        assert.equal(result.data.refund.stage,'Refund Successful');assert.equal(result.data.refund.physically_received_at,null);
+        assert.equal(result.data.inventoryReconciliationReason,amount===100?'':paymentWarning);
+        if(amount===100){
+          assert.equal(result.data.refund.history.filter(item=>item.status==='Payment reconciliation resolved').length,1);
+          const migration=await fs.readFile(new URL('../src/db/migrations/030_resolved_refund_reconciliation.sql',import.meta.url),'utf8');
+          // Historical warning is repaired once, preserving evidence in refund history.
+          await pool.query('ALTER TABLE orders DISABLE TRIGGER resolved_refund_reconciliation');
+          await pool.query('UPDATE orders SET inventory_reconciliation_reason=$2 WHERE id=$1',[cancelled.id,paymentWarning]);
+          await pool.query('ALTER TABLE orders ENABLE TRIGGER resolved_refund_reconciliation');
+          await pool.query(migration);await pool.query(migration);
+          assert.equal((await pool.query('SELECT inventory_reconciliation_reason FROM orders WHERE id=$1',[cancelled.id])).rows[0].inventory_reconciliation_reason,null);
+          const audit=(await pool.query('SELECT history FROM order_refunds WHERE order_id=$1',[cancelled.id])).rows[0].history;
+          assert.equal(audit.filter(item=>item.status==='Payment reconciliation resolved').length,2);
+          for(const state of ['committed','released']){
+            await pool.query('UPDATE orders SET inventory_state=$2,inventory_reconciliation_reason=$3 WHERE id=$1',
+              [cancelled.id,state,state==='committed'?paymentWarning:'Returned cancellation items held out of available stock after inspection; inventory reconciliation required']);
+            assert.ok((await pool.query('SELECT inventory_reconciliation_reason FROM orders WHERE id=$1',[cancelled.id])).rows[0].inventory_reconciliation_reason);
+          }
+        }
+        const repeated=await cancelAsAdmin(cancelled);
+        assert.equal(repeated.status,200);assert.equal(repeated.data.paymentStatus,result.data.paymentStatus);
+        const {confirmInventoryPayment}=await import('../src/utils/inventory.js');
+        const client=await pool.connect();try{
+          await client.query('BEGIN');const saved=(await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[cancelled.id])).rows[0];
+          assert.equal(await confirmInventoryPayment(client,saved,{id:'duplicate_webhook'}),result.data.paymentStatus);await client.query('COMMIT');
+        }finally{client.release();}
+        assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM order_refunds WHERE order_id=$1',[cancelled.id])).rows[0].n,1);
+      }
+    });
+    await t.test('Received delivery refund excludes shipping and resolves only the recorded item refund obligation',async()=>{
+      await pool.query(await fs.readFile(new URL('../src/db/migrations/031_refund_shipping_policy.sql',import.meta.url),'utf8'));
+      const received=await fixture();
+      await pool.query('UPDATE orders SET total_amount=680,subtotal_amount=600,shipping_fee=80 WHERE id=$1',[received.id]);
+      assert.equal((await request(received)).status,201);
+      assert.equal((await request(received,{role:'admin',body:{action:'approve',amount:680,note:'Attempt to include delivery',returnRequired:false}})).status,400);
+      let result=await request(received,{role:'admin',body:{action:'approve',amount:600,note:'Item price only; delivery retained',returnRequired:false}});
+      assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.refund.shipping_fee_retained,true);
+      const cancelled=await cancellableFixture();
+      await pool.query('UPDATE orders SET total_amount=680,subtotal_amount=600,shipping_fee=80 WHERE id=$1',[cancelled.id]);
+      await cancelAsAdmin(cancelled);
+      await pool.query("UPDATE orders SET inventory_reconciliation_reason='Payment amount mismatch, released reservation, or held harvest batch; manual reconciliation/refund required' WHERE id=$1",[cancelled.id]);
+      result=await request(cancelled,{role:'admin',body:{action:'approve',amount:600,note:'Customer already received delivery; original shipping fee retained',itemReceived:true,paymentVerified:true,returnRequired:false}});
+      assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.refund.shipping_fee_retained,true);
+      assert.equal((await paymentDetails(cancelled)).status,200);assert.equal((await verifyDetails(cancelled)).status,200);
+      result=await request(cancelled,{role:'admin',body:{action:'complete',reference:'SHIPPING-RETAINED',confirmed:true},proof:true});
+      assert.equal(result.status,200,JSON.stringify(result));assert.equal(result.data.refundedAmount,600);
+      assert.equal(result.data.paymentStatus,'Paid');assert.equal(result.data.inventoryReconciliationReason,'');
+      assert.equal(result.data.shippingFee,80);
+    });
+    await t.test('Unpaid cancellation has no refund; late verified payment opens a cancellation refund automatically',async()=>{
+      const unpaid=await cancellableFixture(false);
+      const result=await cancelAsAdmin(unpaid);assert.equal(result.status,200);assert.equal(result.data.refund,null);
+      const {confirmInventoryPayment}=await import('../src/utils/inventory.js');
+      const client=await pool.connect();try{
+        await client.query('BEGIN');const saved=(await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[unpaid.id])).rows[0];
+        assert.equal(await confirmInventoryPayment(client,saved,{id:'test_late_payment',attributes:{amount:10000,currency:'PHP',paid_at:Math.floor(Date.now()/1000)}}),'Refund Pending');
+        await client.query('COMMIT');
+      }finally{client.release();}
+      const refund=(await pool.query('SELECT * FROM order_refunds WHERE order_id=$1',[unpaid.id])).rows[0];
+      assert.equal(refund.request_type,'cancellation');assert.equal(refund.return_required,false);assert.equal(refund.stage,'Under Review');
     });
     await t.test('Photo evidence accepts real images and rejects disguised or unsupported files',async()=>{
       const photoOrder=await fixture();

@@ -1,4 +1,5 @@
 import {notifyOperationsChanged} from '../utils/operationsSync';
+import {notifyCustomerRefundNotificationsChanged} from '../utils/customerRefundNotifications';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 const STORAGE_KEYS = {
@@ -269,8 +270,9 @@ export async function apiReadAllNotifications(throughId) {
   const data=await res.json();if(!res.ok)throw new Error(data.error||'Unable to mark notifications read');return data;
 }
 
-export async function apiAdminLogs(limit = 250) {
-  const res = await fetch(`${API_URL}/api/admin/logs?limit=${encodeURIComponent(limit)}`, {
+export async function apiAdminLogs(options = {}) {
+  const params=new URLSearchParams(typeof options==='number'?{limit:options}:Object.entries(options).filter(([,value])=>value!==''));
+  const res = await fetch(`${API_URL}/api/admin/logs?${params}`, {
     headers: getAuthHeader(),
   });
   const data = await res.json().catch(() => ({}));
@@ -378,6 +380,16 @@ export async function apiUpdateOrder(id, payload) {
   return data;
 }
 
+export async function apiReviewCancellation(id, payload) {
+  const res = await fetch(`${API_URL}/api/admin/orders/${id}/cancellation`, {
+    method:'POST', headers:{'Content-Type':'application/json',...getAuthHeader()}, body:JSON.stringify(payload)
+  });
+  const data = await res.json().catch(()=>({}));
+  if (!res.ok) throw new Error(data.error || 'Unable to review cancellation');
+  notifyOperationsChanged();
+  return data;
+}
+
 export async function apiConfirmOrder(id) {
   const res = await fetch(`${API_URL}/api/admin/orders/${id}/confirm`, {
     method: 'POST',
@@ -448,11 +460,28 @@ export async function apiReviewRefund(id, payload) {
   return data;
 }
 
+export async function apiCustomerRefundNotifications() {
+  const res=await fetch(`${API_URL}/api/customer/refund-notifications`,{headers:getCustomerAuthHeader(),cache:'no-store'});
+  const data=await res.json();if(!res.ok)throw new Error(data.error||'Unable to load notifications');return data;
+}
+
+export async function apiReadRefundMessages(id,messageId) {
+  const res=await fetch(`${API_URL}/api/orders/${id}/refund/messages/read`,{method:'POST',headers:{...getCustomerAuthHeader(),'Content-Type':'application/json'},body:JSON.stringify({messageId})});
+  const data=await res.json();if(!res.ok)throw new Error(data.error||'Unable to mark messages read');
+  notifyCustomerRefundNotificationsChanged();notifyOperationsChanged();return data;
+}
+
 export async function apiRefundAction(id,payload) {
-  const res=await fetch(`${API_URL}/api/orders/${id}/refund/actions`,{method:'POST',headers:{...getCustomerAuthHeader(),'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const multipart=payload instanceof FormData;
+  const res=await fetch(`${API_URL}/api/orders/${id}/refund/actions`,{method:'POST',headers:{...getCustomerAuthHeader(),...(multipart?{}:{'Content-Type':'application/json'})},body:multipart?payload:JSON.stringify(payload)});
   const data=await res.json();
   if(!res.ok)throw new Error(data.error||'Unable to update refund');
   notifyOperationsChanged();return data;
+}
+
+export async function apiRefundMessageImage(id,attachmentId,admin=false,signal) {
+  const res=await fetch(`${API_URL}/api/orders/${id}/refund/messages/attachments/${encodeURIComponent(attachmentId)}`,{headers:admin?getAuthHeader():getCustomerAuthHeader(),cache:'no-store',signal});
+  if(!res.ok)throw new Error('Unable to load attached picture');return res.blob();
 }
 
 export async function apiRefundProof(id,admin=false) {

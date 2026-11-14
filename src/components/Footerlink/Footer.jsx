@@ -16,13 +16,13 @@ const accountLinks = [
   { label: "My Orders", to: "/orders" }
 ];
 
-export default function Footer() {
+export default function Footer({ isCustomerLoggedIn = false }) {
   const year = new Date().getFullYear();
 
   return (
     <footer className="mt-auto border-t border-emerald-100 bg-[linear-gradient(180deg,#123629_0%,#0d2b20_100%)] text-emerald-50">
       <div className="mx-auto max-w-6xl px-6 py-12">
-        <section className="mb-8 grid gap-4 rounded-2xl border border-emerald-900/60 bg-emerald-900/20 p-5 md:grid-cols-[1fr_auto] md:items-center">
+        {!isCustomerLoggedIn && <section className="mb-8 grid gap-4 rounded-2xl border border-emerald-900/60 bg-emerald-900/20 p-5 md:grid-cols-[1fr_auto] md:items-center">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-200">Join Belfiore Community</p>
             <h2 className="mt-2 text-xl font-bold text-white">Get first access to new plant drops and restocks</h2>
@@ -35,7 +35,7 @@ export default function Footer() {
           >
             Sign Up Now
           </Link>
-        </section>
+        </section>}
 
         <section className="grid gap-8 md:grid-cols-2 xl:grid-cols-4">
           <article>
@@ -59,7 +59,7 @@ export default function Footer() {
           <article>
             <h3 className="text-sm font-semibold uppercase tracking-[0.2em] text-emerald-200">Account</h3>
             <div className="mt-4 flex flex-col gap-2 text-sm">
-              {accountLinks.map((link) => (
+              {accountLinks.filter((link) => !isCustomerLoggedIn || link.to !== "/signup").map((link) => (
                 <Link key={link.to} to={link.to} className="text-emerald-50/90 transition hover:text-white">
                   {link.label}
                 </Link>

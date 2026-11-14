@@ -23,6 +23,8 @@ import { storeUploadedImage, usesSupabaseStorage } from '../utils/storage.js';
 import { reserveOrderInventory, releaseOrderInventory, confirmInventoryPayment, expireReservations } from '../utils/inventory.js';
 import { BATCH_SELECT,refreshHarvest,batchOrderEligible } from '../utils/harvest.js';
 import { validateManualDelivery } from '../utils/manualDelivery.js';
+import { wasDispatched, cancellationDecision } from '../utils/cancellation.js';
+import {ensureSystemLogs,recordSystemFailure} from '../utils/systemLogs.js';
 
 import {resolveCheckoutAddress,addressSnapshot} from '../utils/checkout.js';
 
@@ -51,7 +53,8 @@ const BASE_ORDER_SELECT = `
   SELECT
     o.id,
     o.delivered_at,
-    (SELECT to_jsonb(refund)-'payment_proof' || jsonb_build_object('has_payment_proof',refund.payment_proof IS NOT NULL) FROM order_refunds refund WHERE refund.order_id=o.id) AS refund,
+    (SELECT to_jsonb(refund)-'payment_proof' || jsonb_build_object('has_payment_proof',refund.payment_proof IS NOT NULL,
+      'unread_admin_messages',(SELECT COUNT(*)::int FROM customer_refund_notifications n WHERE n.order_id=o.id AND n.read_at IS NULL)) FROM order_refunds refund WHERE refund.order_id=o.id) AS refund,
     o.customer_name,
     o.gmail,
     o.mobile_num,
@@ -94,8 +97,10 @@ const BASE_ORDER_SELECT = `
     o.updated_at,
     o.status_updated_at,
     o.admin_confirmed_at,
+    to_jsonb(o)->'confirmed_by' AS confirmed_by,
     o.cancel_reason,
     o.cancellation_requested_at,
+    o.cancellation_review,
     o.cancelled_at,
     o.cancelled_by,
     o.inventory_restored_at,
@@ -235,8 +240,10 @@ function formatOrderRow(row, options = {}) {
     updatedAt: row.updated_at || row.status_updated_at || row.created_at,
     statusUpdatedAt: row.status_updated_at || row.updated_at || row.created_at,
     adminConfirmedAt: row.admin_confirmed_at || null,
+    confirmedBy: options.includeDriverAccessToken ? row.confirmed_by || null : undefined,
     cancelReason: row.cancel_reason || '',
     cancellationRequestedAt: row.cancellation_requested_at || null,
+    cancellationReview: row.cancellation_review || null,
     cancelledAt: row.cancelled_at || null,
     cancelledBy: row.cancelled_by || '',
     inventoryRestoredAt: row.inventory_restored_at || null,
@@ -298,6 +305,7 @@ async function ensureOrderAdminColumns() {
         ADD COLUMN IF NOT EXISTS admin_confirmed_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS cancel_reason TEXT,
         ADD COLUMN IF NOT EXISTS cancellation_requested_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS cancellation_review JSONB,
         ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS cancelled_by TEXT,
         ADD COLUMN IF NOT EXISTS inventory_restored_at TIMESTAMPTZ,
@@ -317,6 +325,7 @@ async function ensureOrderAdminColumns() {
   }
   await ensureOrdersAdminColumnsPromise;
   await ensureRefundSchema();
+  await ensureSystemLogs(pool);
 }
 
 async function fetchOrderById(orderId, options = {}) {
@@ -335,7 +344,7 @@ async function fetchOrderById(orderId, options = {}) {
   return options.includeDriverAccessToken?(await attachOrderPreparation(queryClient,[order]))[0]:order;
 }
 
-async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancelledBy }) {
+async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancelledBy, auditActor = cancelledBy, reviewed = false, restock = true }) {
   const orderResult = await client.query(
     'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
     [orderId]
@@ -343,6 +352,12 @@ async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancell
   if (!orderResult.rows.length) return null;
 
   const order = orderResult.rows[0];
+  await client.query("SELECT set_config('delivery.actor',COALESCE(NULLIF(current_setting('delivery.actor',true),''),$1),true)",[auditActor]);
+  if(order.status==='Cancelled')return fetchOrderById(orderId,{includeDriverAccessToken:cancelledBy==='Admin',queryClient:client});
+  if (!reviewed && (order.cancellation_review?.stage === 'Awaiting Return' ||
+      order.status === 'Cancellation Requested' && order.cancellation_review || wasDispatched(order))) {
+    throw Object.assign(new Error('Use cancellation review and confirm returned items before cancelling this order.'), {status:409});
+  }
   if (['Delivered', 'Out for Delivery'].includes(order.status)) {
     const error = new Error(
       order.status === 'Delivered'
@@ -358,7 +373,7 @@ async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancell
     throw error;
   }
 
-  if (!order.inventory_restored_at) {
+  if (restock && !order.inventory_restored_at) {
     await releaseOrderInventory(client, order, reason, cancelledBy);
   }
 
@@ -380,7 +395,8 @@ async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancell
       cancel_reason = COALESCE(NULLIF($2, ''), cancel_reason),
       cancelled_by = $3,
       cancelled_at = COALESCE(cancelled_at, NOW()),
-      inventory_restored_at = COALESCE(inventory_restored_at, NOW()),
+      inventory_restored_at = CASE WHEN $4 THEN COALESCE(inventory_restored_at, NOW()) ELSE inventory_restored_at END,
+      inventory_reconciliation_reason = CASE WHEN NOT $4 THEN 'Returned cancellation items held out of available stock after inspection; inventory reconciliation required' ELSE inventory_reconciliation_reason END,
       driver_access_token = NULL,
       driver_latitude = NULL,
       driver_longitude = NULL,
@@ -389,7 +405,7 @@ async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancell
       updated_at = NOW()
     WHERE id = $1
     `,
-    [orderId, reason, cancelledBy]
+    [orderId, reason, cancelledBy, restock]
   );
 
   return fetchOrderById(orderId, {
@@ -708,6 +724,44 @@ router.post('/api/orders/lookup', async (req, res) => {
   }
 });
 
+router.post('/api/admin/orders/:id/cancellation', async (req, res) => {
+  let client;
+  try {
+    const user = verifyRequestToken(req);
+    if (user.role !== 'admin') return res.status(403).json({error:'Admin access only'});
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({error:'Invalid order id'});
+    await ensureOrderAdminColumns();
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const order = (await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[id])).rows[0];
+    if (!order) throw Object.assign(new Error('Order not found'),{status:404});
+    const decision = cancellationDecision(order, req.body || {});
+    const decidedAt = new Date().toISOString();
+    const review = {...decision,decidedAt,decidedBy:`Admin #${user.userId}`,
+      history:[...(order.cancellation_review.history || []),{action:req.body.action,note:decision.note,at:decidedAt,actor:`Admin #${user.userId}`} ]};
+    delete review.status;
+    await client.query("SELECT set_config('delivery.actor',$1,true),set_config('delivery.notes',$2,true)",
+      [review.decidedBy,review.note]);
+    if (decision.stage === 'Rejected') {
+      await client.query(`UPDATE orders SET status=$2,tracking_status=$3,cancellation_review=$4,
+        status_updated_at=NOW(),updated_at=NOW() WHERE id=$1`,
+      [id,decision.status,decision.previousTrackingStatus,review]);
+    } else {
+      await client.query('UPDATE orders SET cancellation_review=$2,updated_at=NOW() WHERE id=$1',[id,review]);
+      if (decision.stage === 'Approved') await cancelOrderAndRestoreInventory(client,id,{
+        reason:order.cancel_reason,cancelledBy:'Admin',reviewed:true,restock:decision.restock !== false
+      });
+    }
+    const updated = await fetchOrderById(id,{queryClient:client,includeDriverAccessToken:true});
+    await client.query('COMMIT');
+    res.json(updated);
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(()=>{});
+    res.status(error.status || 500).json({error:error.message || 'Unable to review cancellation'});
+  } finally { client?.release(); }
+});
+
 router.post('/api/orders/:id/cancel', async (req, res) => {
   const client = await pool.connect();
   try {
@@ -728,7 +782,7 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
 
     await client.query('BEGIN');
     const result = await client.query(
-      'SELECT id, gmail, status FROM orders WHERE id = $1 FOR UPDATE',
+      'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
       [orderId]
     );
     if (!result.rows.length) {
@@ -745,7 +799,7 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
       await client.query('COMMIT');
       return res.json(await fetchOrderById(orderId, { queryClient: client }));
     }
-    if (order.status === 'Delivered' || order.status === 'Out for Delivery') {
+    if (order.status === 'Delivered' || order.status === 'Out for Delivery' && order.payment_method !== 'ONLINE') {
       await client.query('ROLLBACK');
       return res.status(409).json({
         error: order.status === 'Delivered'
@@ -754,8 +808,14 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
       });
     }
 
+    await client.query("SELECT set_config('delivery.actor',$1,true),set_config('delivery.notes',$2,true)",
+      [`Customer #${authUser.userId}`,reason]);
     let updatedOrder;
-    if (order.status === 'Pending') {
+    if (order.status === 'Cancellation Requested') {
+      await client.query('COMMIT');
+      return res.json(await fetchOrderById(orderId, { queryClient: client }));
+    }
+    if (order.status === 'Pending' && order.payment_status !== 'Paid') {
       updatedOrder = await cancelOrderAndRestoreInventory(client, orderId, {
         reason,
         cancelledBy: 'Customer',
@@ -764,12 +824,16 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
       await client.query(
         `
         UPDATE orders
-        SET status = 'Cancellation Requested', cancel_reason = $2,
+        SET status = 'Cancellation Requested', cancel_reason = $2, cancellation_review = $3,
             cancellation_requested_at = NOW(), status_updated_at = NOW(), updated_at = NOW()
         WHERE id = $1
         `,
-        [orderId, reason]
+        [orderId, reason, {stage:'Under Review',previousStatus:order.status,previousTrackingStatus:order.tracking_status,
+          dispatched:wasDispatched(order),requestedAt:new Date().toISOString()}]
       );
+      await client.query(`INSERT INTO admin_notifications(event_key,event_type,order_id,title,message)
+        VALUES($1,'cancellation_request',$2,'Cancellation Review',$3) ON CONFLICT(event_key) DO NOTHING`,
+      [`cancellation-review:${orderId}:${Date.now()}`,orderId,`Customer requested cancellation: ${reason}`]);
       updatedOrder = await fetchOrderById(orderId, { queryClient: client });
     }
 
@@ -843,6 +907,7 @@ router.post('/api/orders/:id/payment/verify', async (req, res) => {
     } finally { client.release(); }
     res.json({ verified: paymentStatus === 'Paid', paymentStatus });
   } catch (error) {
+    if(!error.status||error.status>=500)await recordSystemFailure(pool,'payment',Number(req.params.id));
     res.status(error.status || 500).json({ error: error.message || 'Failed to verify online payment' });
   }
 });
@@ -926,7 +991,14 @@ router.post('/api/admin/orders/:id/confirm', async (req, res) => {
       return res.status(400).json({ error: 'Invalid order id' });
     }
 
-    await acceptOrder(pool,orderId);
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('delivery.actor',$1,true),set_config('delivery.notes','Order confirmed',true)",[`Admin #${authUser.userId}`]);
+      await acceptOrder(client,orderId);
+      await client.query('COMMIT');
+    } catch(error) {await client.query('ROLLBACK');throw error;}
+    finally {client.release();}
 
     const updatedOrder = await fetchOrderById(orderId, { includeDriverAccessToken: true });
     return res.json(updatedOrder);
@@ -1078,6 +1150,7 @@ export async function updateOrderHandler(req,res) {
         const updatedOrder = await cancelOrderAndRestoreInventory(cancelClient, orderId, {
           reason: String(req.body?.cancelReason || '').trim(),
           cancelledBy: 'Admin',
+          auditActor: `Admin #${authUser.userId}`,
         });
         if (!updatedOrder) {
           await cancelClient.query('ROLLBACK');
@@ -1132,6 +1205,9 @@ export async function updateOrderHandler(req,res) {
     }
 
     const existing = existingResult.rows[0];
+    if (existing.status === 'Cancellation Requested') {
+      return res.status(409).json({error:'Use the cancellation review panel to approve or reject this request.'});
+    }
     if(staffAssignment&&existing.update_version!==req.assignmentVersion)return res.status(409).json({error:'Order changed. Refresh before assigning rider.'});
     if (['Delivered','Cancelled'].includes(existing.status) && status !== existing.status) {
       return res.status(409).json({error:'This order is already completed or cancelled. Refresh its details; normal editing cannot reopen it.'});
@@ -1255,7 +1331,7 @@ export async function updateOrderHandler(req,res) {
         END,
         status_updated_at = NOW(),
         updated_at = NOW()
-      WHERE id = $1 AND updated_at IS NOT DISTINCT FROM $15::timestamptz AND status <> 'Cancelled' AND status=$14 AND tracking_status IS NOT DISTINCT FROM $13
+      WHERE id = $1 AND updated_at IS NOT DISTINCT FROM $15::timestamptz AND status NOT IN ('Cancelled','Cancellation Requested') AND status=$14 AND tracking_status IS NOT DISTINCT FROM $13
         AND (status <> 'Delivered' OR ($2 = 'Delivered' AND $12 = 'Delivered'))
         AND (payment_method <> 'ONLINE' OR payment_status = 'Paid' OR $2 IN ('Pending', 'Cancellation Requested'))
         AND ($2 NOT IN ('Preparing','Out for Delivery','Delivered') OR harvest_order_sellable(id))

@@ -5,6 +5,54 @@ RESULT
 26 tests passed; 0 failed; 0 skipped.
 Production build passed. JavaScript syntax and git whitespace checks passed.
 
+FOLLOW-UP: PAID CANCELLED ORDERS
+Latest suite: 33 passed, 0 failed, 0 skipped. Production build passed.
+Migration 027 creates a manual-review cancellation refund automatically when
+an order is Cancelled + Refund Pending and backfills existing eligible orders.
+Verified repeated migrations and repeated order updates create only one case
+and one cancellation-refund admin notification. Unpaid cancellations do not
+create refund cases; late verified payments do create the review case.
+Admin must explicitly confirm actual payment and refundable amount. Returns
+are prohibited for cancellation cases and the delivery window does not apply.
+Verified customer payment details, admin verification, full/partial completion,
+proof requirements, repeated cancellation and duplicate payment confirmation.
+Prominent customer/admin status labels reflect pending/full/partial refunds,
+while the original delivery/cancellation history is preserved.
+After isolated tests passed, the migration was applied to the configured
+application database. ORD-080 was verified as a cancellation refund Under
+Review, return_required=false, amount=null, completed_at=null, with one admin
+notification. No refund amount was approved and no payment was sent.
+Restart the backend if it is not running in watch mode, then refresh the UI.
+
+FOLLOW-UP: CHAT PICTURE ATTACHMENTS
+Latest suite: 29 passed, 0 failed, 0 skipped. Production build passed.
+Customer and admin can send text plus pictures, or pictures alone.
+Up to 3 JPG/PNG/WEBP images per message, 5 MB each; images are decoded and
+re-encoded as JPEG before saving. Verified invalid bytes, unsupported MIME,
+excess file count, oversized files and rollback of partially processed batches.
+Chat images are stored privately in PostgreSQL and served only to the order
+owner or admin; another customer, staff, rider and anonymous access are denied.
+Verified an attachment cannot be fetched through a different order ID.
+Admin picture replies still create the normal customer unread notification.
+Frontend includes selected-image previews, remove-picture controls and
+click-to-enlarge received images. Draft attachments remain on failed sends.
+Restart backend to apply migration 026; refresh the frontend after restart.
+
+FOLLOW-UP: CUSTOMER ADMIN-REPLY NOTIFICATIONS
+Latest suite: 28 passed, 0 failed, 0 skipped. Production build passed.
+Admin replies atomically create persisted owner-scoped unread notifications.
+Verified listing, unread counts, anonymous/other-role/other-owner denial,
+idempotent acknowledgement and a stale read marker not clearing newer replies.
+Customer messages do not create customer reply alerts. The customer navbar
+has a notification bell and the request card shows its unread reply count.
+Notification links select the Return / Refund tab and open the related chat.
+Read acknowledgement is enabled only for a visible, expanded conversation;
+it is paused while minimized, on the details tab or in a hidden browser tab.
+The bell refreshes every 15 seconds while visible and on focus/invalidation.
+No browser permission, external push service or email delivery is required.
+Restart the backend to apply migration 025 before testing the new bell.
+Live browser clicks were not exercised; UI checks used React rendering.
+
 FOLLOW-UP: ACTIVE CUSTOMER PAGE INTEGRATION
 The application /orders route uses src/components/Signup/Order.jsx.
 The initial refund panel was attached to an unused alternative orders page.

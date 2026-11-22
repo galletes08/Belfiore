@@ -3,6 +3,13 @@ export function wasDispatched(order) {
     ['In Transit', 'Out for Delivery', 'Delivered'].includes(order.tracking_status);
 }
 
+export function canCancelPaidOnlineImmediately(order) {
+  return order.payment_method==='ONLINE'&&order.payment_status==='Paid'&&
+    ['Pending','Preparing','Cancellation Requested'].includes(order.status)&&
+    !order.delivered_at&&!wasDispatched(order)&&!order.cancellation_review?.dispatched&&
+    order.cancellation_review?.stage!=='Awaiting Return';
+}
+
 export function cancellationDecision(order, body) {
   const fail = message => { throw Object.assign(new Error(message), { status: 409 }); };
   if (order.status !== 'Cancellation Requested') fail('This cancellation request has changed. Refresh the order.');

@@ -39,6 +39,7 @@ try {
   await client.query(await fs.readFile(new URL('../src/db/migrations/031_refund_shipping_policy.sql',import.meta.url),'utf8'));
   await client.query(await fs.readFile(new URL('../src/db/migrations/032_system_order_events.sql',import.meta.url),'utf8'));
   await client.query(await fs.readFile(new URL('../src/db/migrations/033_order_actor_attribution.sql',import.meta.url),'utf8'));
+  await client.query(await fs.readFile(new URL('../src/db/migrations/034_online_payment_details.sql',import.meta.url),'utf8'));
   await client.query('COMMIT');
   console.log('Inventory migration ready. Existing prices and quantities preserved.');
 } catch (error) {

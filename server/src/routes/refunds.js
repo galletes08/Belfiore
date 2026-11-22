@@ -25,6 +25,7 @@ export function ensureRefundSchema() {
         await client.query(await fs.readFile(new URL('../db/migrations/029_cancellation_review.sql',import.meta.url),'utf8'));
         await client.query(await fs.readFile(new URL('../db/migrations/030_resolved_refund_reconciliation.sql',import.meta.url),'utf8'));
         await client.query(await fs.readFile(new URL('../db/migrations/031_refund_shipping_policy.sql',import.meta.url),'utf8'));
+        await client.query(await fs.readFile(new URL('../db/migrations/034_online_payment_details.sql',import.meta.url),'utf8'));
         await client.query('COMMIT');
       } catch (error) {
         await client.query('ROLLBACK').catch(()=>{});

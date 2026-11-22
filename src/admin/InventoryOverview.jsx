@@ -3,6 +3,7 @@ import {Package,Sprout,Leaf,AlertTriangle,Activity,Search,Filter,X} from 'lucide
 import {getImageUrl} from '../api/client';
 import {inventoryAttention} from '../utils/inventoryAttention';
 import {INVENTORY_FILTERS} from '../utils/inventoryPresentation';
+import InventoryAvailabilityModal from './InventoryAvailabilityModal';
 const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100';
 const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:opacity-50';
 
@@ -20,6 +21,7 @@ function Field({label,children}){return <label className="block space-y-1.5 text
 export default function InventoryOverview({products,summary,rows,page,pages,setPage,search,setSearch,filter,setFilter,advancedFilters={type:'',status:'',tag:'',stock:''},setAdvancedFilters=()=>{},loading=false,error='',notice='',notification,headerActions,renderActions,onAttention}){
  const attentionCount=inventoryAttention(products).reduce((n,entry)=>n+entry.count,0);
  const [advancedOpen,setAdvancedOpen]=useState(false);
+ const [availabilityType,setAvailabilityType]=useState(null);
  const filterLabels={type:'Product type',status:'Status',tag:'Tag',stock:'Stock condition'};
  const filterOptions={type:['Gardening Supplies','Succulents','Aquaponics'],status:['Sold','Archived'],tag:['White','Green','Red'],stock:['Low Stock','Out of Stock']};
  const activeAdvanced=Object.entries(advancedFilters).filter(([,value])=>value);
@@ -31,7 +33,9 @@ export default function InventoryOverview({products,summary,rows,page,pages,setP
     ['Needs Attention', attentionCount, 'Distinct products or supply variants requiring action'],
   ];
 
- return <>    <header>
+ return <>
+    {availabilityType && <InventoryAvailabilityModal products={products} type={availabilityType} onClose={()=>setAvailabilityType(null)}/>} 
+    <header>
       <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">Products & stock</p>
       <div className="mt-1 flex items-center justify-between gap-4"><h1 className="min-w-0 text-2xl font-bold text-slate-900">Inventory Management</h1><div className="shrink-0">{notification}</div></div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-slate-500">Manage succulents, lettuce packs and gardening supplies.</p>
@@ -40,7 +44,7 @@ export default function InventoryOverview({products,summary,rows,page,pages,setP
     </header>
     <section aria-label="Inventory summary" aria-busy={loading} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{cards.map(([label, value, note], index) => {
       const Icon = [Package, Sprout, Leaf, AlertTriangle][index];
-      return <article key={label} className="relative flex gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">{index===3&&<button type="button" aria-label="View inventory items needing attention" aria-haspopup="dialog" disabled={loading} onClick={()=>onAttention()} className="absolute inset-0 z-10 cursor-pointer rounded-xl transition hover:bg-emerald-50/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-wait"/>}<span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${index === 3 && attentionCount ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}><Icon size={18} aria-hidden="true" /></span><div><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-1 text-2xl font-bold text-[#1f5a43]">{loading ? '?' : value}</p><p className="mt-1 text-xs leading-4 text-slate-500">{note}</p></div></article>;
+      return <article key={label} className="relative flex gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">{<button type="button" aria-label={index===3?"View inventory items needing attention":`View ${label.toLowerCase()}`} aria-haspopup="dialog" disabled={loading} onClick={()=>index===3?onAttention():setAvailabilityType(['all','succulent','edible'][index])} className="absolute inset-0 z-10 cursor-pointer rounded-xl transition hover:bg-emerald-50/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-wait"/>}<span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${index === 3 && attentionCount ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}><Icon size={18} aria-hidden="true" /></span><div><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-1 text-2xl font-bold text-[#1f5a43]">{loading ? '?' : value}</p><p className="mt-1 text-xs leading-4 text-slate-500">{note}</p></div></article>;
     })}</section>
     <section aria-label="Inventory alerts" className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 align-middle shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-sm font-semibold"><Activity size={16}/>Inventory Alerts</h2><button className={buttonClass} disabled={loading} onClick={()=>onAttention()}>View Details</button></div>

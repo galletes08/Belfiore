@@ -1,3 +1,4 @@
+import OnlinePaymentSummary from './OnlinePaymentSummary';
 import { useState } from 'react';
 import { apiReviewCancellation } from '../api/client';
 
@@ -5,7 +6,7 @@ export default function CancellationPanel({ order, admin = false, onUpdated }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const review = order.cancellationReview;
-  if (!review) return null;
+  if (!review || admin&&order.status==='Cancelled'&&order.refund?.request_type==='cancellation') return null;
   const active = order.status === 'Cancellation Requested';
   const awaitingReturn = review.stage === 'Awaiting Return';
   async function submit(event) {
@@ -29,8 +30,10 @@ export default function CancellationPanel({ order, admin = false, onUpdated }) {
       ? 'Waiting for delivery to stop and all items to return before final cancellation and refund review.'
       : review.dispatched ? 'Admin is reviewing the request with the rider or courier. Shipment updates are on hold in the system; physical delivery must be stopped with the courier.'
       : 'Order on hold while the admin reviews your cancellation request.'}</p>}
+    {active&&!admin&&order.paymentMethod==='ONLINE'&&order.paymentStatus==='Paid'&&<p role="status">Your cancellation request has been submitted. No additional form is required. Please wait for the cancellation decision and refund update.</p>}
     {review.note && <p className="whitespace-pre-wrap">Admin explanation: {review.note}</p>}
     {review.stage === 'Rejected' && <p>Your cancellation was declined. The order will continue.</p>}
+    {admin&&active&&order.paymentMethod==='ONLINE'&&<OnlinePaymentSummary order={order} onUpdated={onUpdated}/>}
     {admin && active && <form onSubmit={submit} className="space-y-3">
       <label className="block">Decision / inspection explanation
         <textarea name="note" required minLength={3} maxLength={1000} className="mt-1 block w-full rounded-lg border bg-white p-2" />

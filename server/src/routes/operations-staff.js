@@ -59,7 +59,7 @@ router.get('/api/staff/dashboard',requirePermission('staff.dashboard.read'),rout
 }));
 router.get('/api/staff/orders/overview',requirePermission('orders.operational.read'),route(()=>orders(false,true)));
 router.post('/api/staff/orders/:id/accept',requirePermission('orders.accept'),route(req=>transaction(async c=>{
- await activeActor(c,req);const orderId=id(req.params.id);await acceptOrder(c,orderId,{requireApprovedShipping:true});
+ await activeActor(c,req);const orderId=id(req.params.id);await acceptOrder(c,orderId);
  await staffEvent(c,req.operationsUser,'Order Accepted',{orderId,oldValue:{status:'Pending'},newValue:{status:'Preparing'}});return {id:orderId,message:'Order accepted.'};
 })));
 router.patch('/api/staff/orders/:id/status',requirePermission('orders.status.update'),route(req=>transaction(async c=>{

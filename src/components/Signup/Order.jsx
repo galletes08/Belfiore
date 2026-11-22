@@ -1,3 +1,4 @@
+import {createPortal} from 'react-dom';
 import {OPERATIONS_EVENT,OPERATIONS_STORAGE_KEY} from '../../utils/operationsSync';
 import OrderReturnRefund,{isReturnRefundOrder} from './OrderReturnRefund';
 import { useEffect, useMemo, useState } from 'react';
@@ -215,6 +216,12 @@ export default function Order() {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [proofImageUrl, setProofImageUrl] = useState('');
+  useEffect(()=>{
+    if(!orderToCancel)return;
+    const previousOverflow=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    return()=>{document.body.style.overflow=previousOverflow;};
+  },[orderToCancel]);
 
   const orderIds = useMemo(() => getStoredOrderIds(), []);
   const orderedOrders = useMemo(() => [...orders].sort(compareNewestOrders), [orders]);
@@ -701,16 +708,18 @@ export default function Order() {
         </main>
       </div>
 
-      {orderToCancel ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="purchase-cancel-title">
-          <form onSubmit={handleCancelOrder} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+      {orderToCancel ? createPortal(
+        <div className="fixed inset-0 z-[2000] grid place-items-center overflow-hidden bg-black/50 p-4 font-['Montserrat'] text-[#24372d]" role="dialog" aria-modal="true" aria-labelledby="purchase-cancel-title">
+          <form onSubmit={handleCancelOrder} className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl bg-white p-6 shadow-2xl">
             <h2 id="purchase-cancel-title" className="font-['Playfair_Display'] text-2xl text-[#0f4d2e]">
               Cancel {getOrderCode(orderToCancel)}?
             </h2>
             <p className="mt-3 text-sm leading-6 text-[#5e6f65]">
               {orderToCancel.status === 'Pending' && orderToCancel.paymentStatus !== 'Paid'
                 ? 'The order will be cancelled immediately and its reserved stock will be returned.'
-                : 'Your request will be reviewed by the admin. The order will be held; shipped items must be returned and inspected before cancellation and refund review.'}
+                : orderToCancel.paymentMethod==='ONLINE'&&orderToCancel.paymentStatus==='Paid'&&orderToCancel.status!=='Out for Delivery'&&!orderToCancel.driverAcceptedAt&&!['In Transit','Out for Delivery','Delivered'].includes(orderToCancel.trackingStatus)
+                  ? 'Your order will be cancelled and the refund will be pending. Please wait for the admin to confirm your refund.'
+                  : 'Your request will be reviewed by the admin. The order will be held; shipped items must be returned and inspected before cancellation and refund review.'}
             </p>
 
             <label className="mt-5 block">
@@ -744,7 +753,7 @@ export default function Order() {
               </button>
             </div>
           </form>
-        </div>
+        </div>, document.body
       ) : null}
 
       {proofImageUrl ? (

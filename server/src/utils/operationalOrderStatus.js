@@ -13,12 +13,12 @@ export async function updateOperationalOrderStatus(c,orderId,body){
  if(!order)throw inventoryError('Order not found',404);
  if(order.update_version!==body.expectedUpdatedAt)throw inventoryError('Order changed. Refresh its details before updating.',409);
  if(!staffNextOrderStatuses(order.status).includes(body.status))throw inventoryError('This operational status transition is not allowed.',409);
- if(order.shipping_status!=='Confirmed'||order.inventory_restored_at||order.inventory_reconciliation_reason)throw inventoryError('Approved shipping and valid inventory are required.',409);
- if(order.payment_method==='ONLINE'&&order.payment_status!=='Paid')throw inventoryError('Verify online payment before fulfillment.',409);
- if(!await batchOrderEligible(c,orderId))throw inventoryError('Allocated inventory is on hold or unsellable. Administrator review is required.',409);
  if(body.status==='Preparing'){
-  await acceptOrder(c,orderId,{requireApprovedShipping:true});
+  await acceptOrder(c,orderId);
  }else{
+  if(order.shipping_status!=='Confirmed'||order.inventory_restored_at||order.inventory_reconciliation_reason)throw inventoryError('Approved shipping and valid inventory are required.',409);
+  if(order.payment_method==='ONLINE'&&order.payment_status!=='Paid')throw inventoryError('Verify online payment before fulfillment.',409);
+  if(!await batchOrderEligible(c,orderId))throw inventoryError('Allocated inventory is on hold or unsellable. Administrator review is required.',409);
   if(!order.admin_confirmed_at)throw inventoryError('Accept the order before dispatch.',409);
   let tracking='Out for Delivery';
   if(order.delivery_mode==='rider'){

@@ -1,3 +1,4 @@
+import {onlinePaymentDetails} from './onlinePaymentDetails.js';
 import {reserveSupply,transitionSupplies,SUPPLY} from './supplies.js';
 import { reserveBatchAllocation,changeBatchAllocation,batchOrderEligible } from './harvest.js';
 export function inventoryError(message, status = 409) {
@@ -85,6 +86,8 @@ export async function expireReservations(pool) {
 
 // Both signed webhooks and authenticated server-to-server verification use this transition.
 export async function confirmInventoryPayment(client, order, payment) {
+  const paymentDetails=onlinePaymentDetails(payment);
+  if(paymentDetails)await client.query('UPDATE orders SET paymongo_payment_details=$2 WHERE id=$1 AND (paymongo_payment_id IS NULL OR paymongo_payment_id=$3)',[order.id,paymentDetails,payment.id]);
   if (order.payment_status === 'Refunded') return 'Refunded';
   if(order.status==='Cancelled'&&Number(order.refunded_amount)>0)return order.payment_status;
   if (order.status === 'Delivered' && order.payment_status === 'Refund Pending') return 'Refund Pending';

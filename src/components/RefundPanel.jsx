@@ -1,3 +1,5 @@
+import OnlinePaymentSummary from './OnlinePaymentSummary';
+import ReceivingAccountFields from './ReceivingAccountFields';
 import {useEffect,useRef,useState} from 'react';
 import {apiRequestRefund,apiReviewRefund,apiRefundAction,apiRefundProof,getImageUrl} from '../api/client';
 import RefundMessageImage,{RefundMessageComposer} from './RefundMessageImages';
@@ -28,8 +30,7 @@ function PaymentProof({id,admin}) {
 export default function RefundPanel({order,onUpdated,admin=false,chat=false,initialOpen=false,showMessages=true,messagesOnly=false,conversationVisible=true,onConversationRead,conversationRequestKey}) {
   const [open,setOpen]=useState(initialOpen),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [chatTab,setChatTab]=useState('conversation');
-  const [itemReceived,setItemReceived]=useState(false);
-  const [needsReturn,setNeedsReturn]=useState(true),[method,setMethod]=useState(order.refund?.payout_details?.method||'GCash');
+  const [needsReturn,setNeedsReturn]=useState(true);
   const refund=order.refund;
   const messageList=useRef(null);
   const lastAdminMessageId=refund?.messages?.filter(message=>message.sender==='Admin').at(-1)?.id;
@@ -50,13 +51,14 @@ export default function RefundPanel({order,onUpdated,admin=false,chat=false,init
   const instructions=refund?.return_instructions;
   const payout=refund?.payout_details;
   const cancellation=refund?.request_type==='cancellation';
-  const shippingRetained=Boolean(refund?.shipping_fee_retained)||Boolean(order.deliveredAt)||order.status==='Delivered'||!cancellation||itemReceived;
+  const shippingRetained=Boolean(refund?.shipping_fee_retained)||Boolean(order.deliveredAt)||order.status==='Delivered'||!cancellation;
   const maximumRefund=refundLimit(order,shippingRetained);
-  const progress=cancellation?[['Under Review','Verify cancellation payment and refund amount'],['Awaiting Payment Details','Awaiting receiving account'],
-    ['Payment Details Submitted','Receiving account submitted'],['Refund Processing','Refund processing'],['Refund Successful','Refund successful']]:[['Under Review','Concern submitted and verification'],['Awaiting Return','Return approved and instructions'],
+  const progress=cancellation?[['Pending',admin?'Pending: verify payment, amount and receiving account':'Waiting for refund'],['Refund Processing','Processing: send refund'],['Refund Successful','Refund successful']]:[['Under Review','Concern submitted and verification'],['Awaiting Return','Return approved and instructions'],
     ['Return Received','Return received and inspection'],['Awaiting Payment Details','Inspection approved / awaiting receiving account'],
     ['Payment Details Submitted','Receiving account submitted'],['Refund Processing','Refund processing'],['Refund Successful','Refund successful']];
-  const currentStep=progress.findIndex(([value])=>value===stage);
+  const progressStage=cancellation&&['Under Review','Awaiting Payment Details','Payment Details Submitted'].includes(stage)?'Pending':stage;
+  const compactCancellation=admin&&cancellation;
+  const currentStep=progress.findIndex(([value])=>value===progressStage);
 
   async function submit(event,messagePhotos=[]) {
     event.preventDefault();
@@ -100,12 +102,36 @@ export default function RefundPanel({order,onUpdated,admin=false,chat=false,init
   }
   const actionForm=(action,children)=><form data-action={action} onSubmit={submit}><fieldset disabled={busy} className="space-y-3">{children}</fieldset></form>;
   const note=(label='Notes')=><Field name="note" label={label} area minLength={3}/>;
-  const amount=()=><div><Field name="amount" label="Refund amount (PHP)" type="number" min="0.01" max={maximumRefund??0} step="0.01" defaultValue={refund?.amount||''}/><p className="mt-1 text-xs">Maximum refund: PHP {maximumRefund?.toFixed(2)??'Verify order amounts'}. {shippingRetained?'Original shipping fee is excluded because delivery was already received.':'Cancellation before item receipt may include the original shipping fee.'}</p></div>;
+  const amount=()=><div><Field name="amount" label="Refund amount (PHP)" type="number" min="0.01" max={maximumRefund??0} step="0.01" defaultValue={refund?.amount||(cancellation?maximumRefund:'')}/>{!compactCancellation&&<p className="mt-1 text-xs">Maximum refund: PHP {maximumRefund?.toFixed(2)??'Verify order amounts'}. {shippingRetained?'Original shipping fee is excluded because delivery was already received.':'Cancellation before item receipt may include the original shipping fee.'}</p>}</div>;
   const confirm=label=><label className="flex items-start gap-2"><input type="checkbox" name="confirmed" required/>{label}</label>;
 
+  const requestDetails=refund&&<>
+      <p>{cancellation?'Cancellation refund opened':'Submitted'}: {date(refund.requested_at)}</p><p className="whitespace-pre-wrap">Concern: {refund.reason}</p>
+      {refund.shipping_fee_retained&&<p>Original shipping fee of PHP {Number(order.shippingFee||0).toFixed(2)} is retained and excluded from this refund because delivery was already received.</p>}
+      {active&&cancellation&&!admin&&<p role="status" className="rounded-lg bg-emerald-50 p-3">Your cancellation has been recorded. Please wait for the admin to complete your refund. No additional form is required. Your refund reference number will appear here once the refund is confirmed.</p>}
+      {cancellation&&admin&&<p className="rounded-lg bg-amber-50 p-3 text-amber-900">This paid order was cancelled. No item return or 24-hour delivery deadline applies. The admin must verify the payment and refundable amount first.</p>}
+      <p>{cancellation?'Cancelled items':'Affected items'}: {order.items.filter(item=>refund.item_ids.includes(item.id)).map(item=>item.productName).join(', ')}</p>
+      <div className="flex flex-wrap gap-2">{refund.evidence_urls.map((url,index)=><a key={url} href={getImageUrl(url)} target="_blank" rel="noreferrer"><img src={getImageUrl(url)} alt={`Refund evidence ${index+1}`} className="h-20 w-20 rounded-lg object-cover"/></a>)}</div>
+      {!cancellation&&<p className="text-xs">Requests submitted on time remain valid for review after the 24-hour window closes.</p>}
+      <ol aria-label="Refund progress" className="list-inside list-decimal space-y-1 rounded-lg bg-white p-3">{progress.map(([value,label],index)=>
+        <li key={value} aria-current={value===progressStage?'step':undefined} className={value===progressStage?'font-semibold text-emerald-800':'text-slate-600'}>
+          {label}{value===progressStage?' - Current stage':currentStep>index?' - Done':''}
+          {!refund.return_required&&['Awaiting Return','Return Received'].includes(value)&&currentStep>index?' (return waived)':''}
+        </li>)}</ol>
+      {refund.decision_reason&&<p className="whitespace-pre-wrap">Admin decision / findings: {refund.decision_reason}</p>}
+      {refund.amount&&<p>{refund.return_required&&!refund.return_received_at?'Proposed':'Approved'} refund: PHP {Number(refund.amount).toFixed(2)}</p>}
+      {instructions&&<section className="space-y-2 rounded-lg border bg-white p-3"><h4 className="font-semibold">How to return your item</h4><ol className="list-inside list-decimal space-y-2">
+        <li className="whitespace-pre-wrap">Prepare and pack: {instructions.packaging}</li><li>Arrange delivery or drop-off with {instructions.recipient}. Contact: {instructions.contact}</li>
+        <li className="whitespace-pre-wrap">Return address: {instructions.address}</li><li>Shipping responsibility: {instructions.shippingResponsibility}</li>
+        <li>Return deadline: {date(instructions.deadline)}. Message admin if you need help.</li><li>Submit your courier / tracking number or drop-off schedule below. Wait for the admin receipt confirmation.</li>
+      </ol></section>}
+      {refund.return_shipment&&<p>Return details: {refund.return_shipment.details}</p>}
+      {refund.physically_received_at&&<p role="status"><strong>Return received by Belfiore:</strong> {date(refund.physically_received_at)}. {refund.return_received_at?'Inspection approved.':'Awaiting inspection.'}</p>}
+  </>;
+
   return <section className={chat?'flex h-full min-h-0 flex-col gap-3 bg-white p-4 text-sm text-emerald-950':'mt-4 space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-sm text-emerald-950'}>
-    {!chat&&<h3 className="font-semibold">Return and refund{refund?` - ${stage}`:''}</h3>}
-    {chat&&!messagesOnly&&refund&&<div className="flex shrink-0 gap-2 border-b pb-2" aria-label="Chat sections">{[['conversation','Conversation'],['details','Return / refund details']].map(([value,label])=><button type="button" key={value} aria-pressed={chatTab===value} onClick={()=>setChatTab(value)} className={`rounded-full px-3 py-2 text-xs font-semibold ${chatTab===value?'bg-emerald-800 text-white':'bg-slate-100 text-slate-600'}`}>{label}</button>)}</div>}
+    {!chat&&<h3 className="font-semibold">{cancellation?'Cancellation Refund':'Return and refund'}{refund?` - ${cancellation?progressStage:stage}`:''}</h3>}
+    {chat&&!messagesOnly&&refund&&<div className="flex shrink-0 gap-2 border-b pb-2" aria-label="Chat sections">{[['conversation','Conversation'],['details',cancellation?'Cancellation refund details':'Return / refund details']].map(([value,label])=><button type="button" key={value} aria-pressed={chatTab===value} onClick={()=>setChatTab(value)} className={`rounded-full px-3 py-2 text-xs font-semibold ${chatTab===value?'bg-emerald-800 text-white':'bg-slate-100 text-slate-600'}`}>{label}</button>)}</div>}
     {error&&<p role="alert" className="text-red-700">{error}</p>}{busy&&<p role="status">Saving...</p>}
     {!refund?<div className={chat?'min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain':''}>
       <p>Submit your concern within 24 hours of confirmed delivery. You can communicate with the admin here after submission. Requests are subject to review.</p>
@@ -119,30 +145,20 @@ export default function RefundPanel({order,onUpdated,admin=false,chat=false,init
       </>)}
     </div>:<>
       {!messagesOnly&&<div style={{display:chat&&chatTab!=='details'?'none':undefined}} className={chat?'min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain':'space-y-4'}>
-      <p>{cancellation?'Cancellation refund opened':'Submitted'}: {date(refund.requested_at)}</p><p className="whitespace-pre-wrap">Concern: {refund.reason}</p>
-      {refund.shipping_fee_retained&&<p>Original shipping fee of PHP {Number(order.shippingFee||0).toFixed(2)} is retained and excluded from this refund because delivery was already received.</p>}
-      {cancellation&&<p className="rounded-lg bg-amber-50 p-3 text-amber-900">This paid order was cancelled. No item return or 24-hour delivery deadline applies. The admin must verify the payment and refundable amount first.</p>}
-      <p>Affected items: {order.items.filter(item=>refund.item_ids.includes(item.id)).map(item=>item.productName).join(', ')}</p>
-      <div className="flex flex-wrap gap-2">{refund.evidence_urls.map((url,index)=><a key={url} href={getImageUrl(url)} target="_blank" rel="noreferrer"><img src={getImageUrl(url)} alt={`Refund evidence ${index+1}`} className="h-20 w-20 rounded-lg object-cover"/></a>)}</div>
-      {!cancellation&&<p className="text-xs">Requests submitted on time remain valid for review after the 24-hour window closes.</p>}
-      <ol aria-label="Refund progress" className="list-inside list-decimal space-y-1 rounded-lg bg-white p-3">{progress.map(([value,label],index)=>
-        <li key={value} aria-current={value===stage?'step':undefined} className={value===stage?'font-semibold text-emerald-800':'text-slate-600'}>
-          {label}{value===stage?' - Current stage':currentStep>index?' - Done':''}
-          {!refund.return_required&&['Awaiting Return','Return Received'].includes(value)&&currentStep>index?' (return waived)':''}
-        </li>)}</ol>
-      {refund.decision_reason&&<p className="whitespace-pre-wrap">Admin decision / findings: {refund.decision_reason}</p>}
-      {refund.amount&&<p>{refund.return_required&&!refund.return_received_at?'Proposed':'Approved'} refund: PHP {Number(refund.amount).toFixed(2)}</p>}
-      {instructions&&<section className="space-y-2 rounded-lg border bg-white p-3"><h4 className="font-semibold">How to return your item</h4><ol className="list-inside list-decimal space-y-2">
-        <li className="whitespace-pre-wrap">Prepare and pack: {instructions.packaging}</li><li>Arrange delivery or drop-off with {instructions.recipient}. Contact: {instructions.contact}</li>
-        <li className="whitespace-pre-wrap">Return address: {instructions.address}</li><li>Shipping responsibility: {instructions.shippingResponsibility}</li>
-        <li>Return deadline: {date(instructions.deadline)}. Message admin if you need help.</li><li>Submit your courier / tracking number or drop-off schedule below. Wait for the admin receipt confirmation.</li>
-      </ol></section>}
-      {refund.return_shipment&&<p>Return details: {refund.return_shipment.details}</p>}
-      {refund.physically_received_at&&<p role="status"><strong>Return received by Belfiore:</strong> {date(refund.physically_received_at)}. {refund.return_received_at?'Inspection approved.':'Awaiting inspection.'}</p>}
+      {compactCancellation?<details><summary className="cursor-pointer text-xs text-slate-600">Cancellation details</summary><div className="mt-3 space-y-3">{requestDetails}</div></details>:requestDetails}
       {refund.completed_at&&<><p role="status">Refund Successful: PHP {Number(refund.amount).toFixed(2)} - {date(refund.completed_at)} - Reference: {refund.reference}</p>{refund.has_payment_proof&&<PaymentProof id={order.id} admin={admin}/>}</>}
 
-      {active&&admin&&stage==='Under Review'&&actionForm('approve',<>
-        {cancellation&&!order.deliveredAt&&<label className="flex gap-2"><input name="itemReceived" type="checkbox" checked={itemReceived} onChange={event=>setItemReceived(event.target.checked)}/>I verified the customer had already received this delivery. Exclude the original shipping fee.</label>}
+      {admin&&cancellation&&<details><summary className="cursor-pointer text-xs text-slate-600">Original payment details</summary><div className="mt-2"><OnlinePaymentSummary order={order} onUpdated={onUpdated}/></div></details>}
+      {payout&&<div className="rounded-lg border bg-white p-3"><h4 className="font-semibold">{compactCancellation?'Refund account':'Submitted receiving account'}</h4><p>{payout.method}{payout.bankName?` - ${payout.bankName}`:''}</p><p>{payout.accountName}</p><p>{payout.accountNumber}</p>{!compactCancellation&&<p className="text-xs">Only the order owner and authorized admin can access these refund details.</p>}</div>}
+      {active&&admin&&cancellation&&<div className="space-y-3 rounded-lg border border-emerald-200 bg-white p-3">
+        {actionForm('complete-cancellation',<>
+          {amount()}<input type="hidden" name="payoutVersion" value={refund.payout_version||0}/>
+          <Field name="reference" label="Refund transaction reference number" minLength={3} maxLength={200}/>
+          {confirm('I verified the payment and amount, and the refund was sent successfully.')}
+          <button disabled={busy} className={buttonClass}>Confirm Refund Sent</button>
+        </>)}
+      </div>}
+      {active&&admin&&!cancellation&&stage==='Under Review'&&actionForm('approve',<>
         {amount()}{cancellation?<label className="flex gap-2"><input name="paymentVerified" type="checkbox" required/>I verified the actual payment and refundable amount for this cancelled order.</label>:<label className="flex gap-2"><input name="returnRequired" type="checkbox" checked={needsReturn} onChange={event=>setNeedsReturn(event.target.checked)}/>Require return before refund (waive for missing items or documented exceptions)</label>}
         {!cancellation&&needsReturn&&<InstructionsForm/>}{note(cancellation?'Payment verification and refund amount explanation':'Decision explanation / reason for return waiver')}
         <button name="action" value="approve" className={buttonClass}>{cancellation?'Approve cancellation refund':'Approve refund / return'}</button>{' '}{!cancellation&&<button name="action" value="reject" formNoValidate className="rounded-lg border border-red-300 px-3 py-2 text-red-800">Reject request</button>}
@@ -157,17 +173,15 @@ export default function RefundPanel({order,onUpdated,admin=false,chat=false,init
         {amount()}{note('Inspection findings and final refund decision')}<Field name="nextSteps" label="Next steps for returned item (required if rejecting refund)" area required={false}/>
         <button name="action" value="inspection-approve" className={buttonClass}>Approve inspection and refund amount</button>{' '}<button name="action" value="inspection-reject" formNoValidate className="rounded-lg border border-red-300 px-3 py-2">Reject after inspection</button>
       </>)}
-      {active&&['Awaiting Payment Details','Payment Details Submitted'].includes(stage)&&!admin&&actionForm('payout-details',<>
-        <h4 className="font-semibold">Refund payment details</h4><p>Provide only the receiving account. Never send PIN, OTP or password.</p><input type="hidden" name="expectedVersion" value={refund.payout_version||0}/>
-        <label className="block">Payment method<select name="method" value={method} onChange={event=>setMethod(event.target.value)} className={inputClass}>{['GCash','Maya','Bank'].map(value=><option key={value}>{value}</option>)}</select></label>
-        <Field name="accountName" label="Account holder name" autoComplete="off" defaultValue={payout?.accountName} maxLength={120}/><Field name="accountNumber" label={method==='Bank'?'Bank account number':'Mobile number (09xxxxxxxxx)'} inputMode="numeric" autoComplete="off" defaultValue={payout?.accountNumber} maxLength={34}/>
-        {method==='Bank'&&<Field name="bankName" label="Bank name" defaultValue={payout?.bankName} maxLength={120}/>}{confirm('I checked that these receiving account details are correct.')}<button className={buttonClass}>Submit payment details</button>
+      {active&&!cancellation&&['Awaiting Payment Details','Payment Details Submitted'].includes(stage)&&!admin&&actionForm('payout-details',<>
+        <h4 className="font-semibold">Refund receiving account</h4><input type="hidden" name="expectedVersion" value={refund.payout_version||0}/>
+        <ReceivingAccountFields value={payout||{}}/>{confirm('I checked that these receiving account details are correct.')}<button className={buttonClass}>Submit payment details</button>
       </>)}
-      {payout&&<div className="rounded-lg border bg-white p-3"><h4 className="font-semibold">Submitted receiving account</h4><p>{payout.method}{payout.bankName?` - ${payout.bankName}`:''}</p><p>{payout.accountName}</p><p>{payout.accountNumber}</p><p className="text-xs">Only the order owner and authorized admin can access these refund details.</p></div>}
-      {active&&admin&&stage==='Awaiting Payment Details'&&<p>Waiting for the customer to submit a receiving account.</p>}
-      {active&&admin&&stage==='Payment Details Submitted'&&actionForm('verify-details',<><input type="hidden" name="payoutVersion" value={refund.payout_version}/>{confirm('I verified the current account name, number and payment method with the customer.')}<button className={buttonClass}>Verify details and begin refund processing</button></>)}
-      {active&&stage==='Refund Processing'&&<><p>Refund Processing. Payment details are locked while the transfer is being verified.</p>{admin&&<>
-        {actionForm('complete',<><Field name="reference" label="Successful transaction reference" minLength={3} maxLength={200}/><Field name="proof" label="Payment proof (JPG, PNG or WEBP; up to 5 MB)" type="file" accept="image/jpeg,image/png,image/webp"/>{confirm('I verified that the refund transfer succeeded.')}<button className={buttonClass}>Confirm refund successful</button></>)}
+
+      {active&&admin&&!cancellation&&stage==='Awaiting Payment Details'&&<p>Waiting for the customer to submit a receiving account.</p>}
+      {active&&admin&&!cancellation&&stage==='Payment Details Submitted'&&actionForm('verify-details',<><input type="hidden" name="payoutVersion" value={refund.payout_version}/>{confirm('I verified the current account name, number and payment method with the customer.')}<button className={buttonClass}>Verify details and begin refund processing</button></>)}
+      {active&&!cancellation&&stage==='Refund Processing'&&<><p>Refund Processing. Payment details are locked while the transfer is being verified.</p>{admin&&<>
+        {actionForm('complete',<><Field name="reference" label="Successful transaction reference" minLength={3} maxLength={200}/><Field name="proof" label="Payment proof (JPG, PNG or WEBP; up to 5 MB)" type="file" accept="image/jpeg,image/png,image/webp"/>{confirm('I verified that the refund transfer succeeded.')}<button className={buttonClass}>{cancellation?'Confirm Refund Sent':'Confirm refund successful'}</button></>)}
         <details><summary>Transfer failed / needs correction</summary>{actionForm('payment-failed',<>{note('Explain the payment issue and confirm transaction status before retrying')}<button className={buttonClass}>Record issue and reopen payment details</button></>)}</details>
       </>}</>}
       <details><summary className="cursor-pointer">Refund history</summary><ol className="mt-2 space-y-2">{refund.history.map((entry,index)=><li key={index}>{entry.status} - {date(entry.at)}{entry.note&&<p className="whitespace-pre-wrap">{entry.note}</p>}</li>)}</ol></details>

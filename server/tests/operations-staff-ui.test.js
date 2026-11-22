@@ -44,6 +44,18 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
    for(const text of ['Order Confirmation','Confirmed by','Confirming Admin','Admin','Preparation Details','Packed','Operations Staff','Verified correct unique plant and quantities'])assert.ok(html.includes(text),text);
    assert.ok(!html.includes('Payment: Paid'));
   });
+  await t.test('Shared order overview names the confirming account and each processor separately',()=>{
+   const order={id:99,orderCode:'ORD-099',status:'Out for Delivery',paymentMethod:'COD',paymentStatus:'Unpaid',items:[],totalAmount:130,subtotalAmount:130,
+    confirmedBy:{userId:21,name:'Ana Santos',role:'staff'},adminConfirmedAt:'2026-11-21T01:00:00Z',
+    processingHistory:[{id:1,action:'Order status changed',actor:'Ana Santos · Staff #21',at:'2026-11-21T01:00:00Z',description:'Pending → Preparing'},
+     {id:2,action:'Order status changed',actor:'Ben Reyes · Staff #22',at:'2026-11-21T02:00:00Z',description:'Preparing → Out for Delivery'},
+     {id:3,action:'Order reviewed',actor:'Carla Cruz · Admin #1',at:'2026-11-21T03:00:00Z',description:'Delivery reviewed'}]};
+   const html=renderToStaticMarkup(createElement(AdminOrderDetails,{order,onClose:()=>{}}));
+   for(const text of ['Confirmed by','Ana Santos','Account ID','#21','Order Processing History','Processed by','Ben Reyes · Staff #22','Carla Cruz · Admin #1','Processed on'])assert.ok(html.includes(text),text);
+   assert.equal((html.match(/Processed by/g)||[]).length,3);
+   const empty=renderToStaticMarkup(createElement(AdminOrderDetails,{order:{...order,confirmedBy:null,processingHistory:[]},onClose:()=>{}}));
+   assert.ok(empty.includes('No processing actions recorded.'));assert.ok(!empty.includes('Ana Santos'));assert.ok(!empty.includes('Ben Reyes'));
+  });
   const {default:ProductCreate}=await vite.ssrLoadModule('/src/staff/StaffProductCreate.jsx');
   const {default:StaffDetails}=await vite.ssrLoadModule('/src/staff/StaffOrderDetails.jsx');
   const {default:StatusForm}=await vite.ssrLoadModule('/src/staff/StaffOrderStatus.jsx');
@@ -57,14 +69,22 @@ test('Staff UI renders restricted responsive navigation and mandatory password s
    for(const status of ['Delivered','Cancelled','Cancellation Requested','Out for Delivery']){const html=render(status);assert.deepEqual(options(html),[status]);assert.match(html,/<select[^>]*disabled/);}
    for(const forbidden of ['name="riderId"','name="paymentStatus"','Mark Paid','Packing checklist'])assert.ok(!preparing.includes(forbidden));
   });
-  const {default:OrderActions}=await vite.ssrLoadModule('/src/staff/StaffOrderActions.jsx');
   await t.test('Staff can create all three product types and accept requests without delivery assignment or payment controls',()=>{
    const form=renderToStaticMarkup(createElement(ProductCreate,{refresh:()=>{},onClose:()=>{}}));
    for(const text of ['Succulent','Lettuce','Gardening Supply','Selling price','Product image','Add Product'])assert.ok(form.includes(text));
    const recovery=renderToStaticMarkup(createElement(ProductCreate,{initialSupplyId:99,refresh:()=>{},onClose:()=>{}}));assert.match(recovery,/Loading product setup/);assert.ok(!recovery.includes('Product name'));
-   const accepted=renderToStaticMarkup(createElement(OrderActions,{order:{status:'Pending',payment_method:'COD',shipping_status:'Confirmed'},refresh:()=>{},onError:()=>{}}));assert.match(accepted,/Confirm Order/);
-   const assignment=renderToStaticMarkup(createElement(OrderActions,{order:{status:'Preparing',operational_eligible:true,delivery_mode:'logistics'},refresh:()=>{},onError:()=>{}}));
-   assert.equal(assignment,'');
+  });
+  await t.test('Admin and Staff share one confirmation button and allow COD before shipping approval',()=>{
+   for(const paymentMethod of ['COD','ONLINE'])for(const paymentStatus of ['Unpaid','Paid'])for(const shipping_status of ['To be confirmed','Confirmed']){
+    const order={id:99,orderCode:'ORD-099',status:'Pending',paymentMethod,paymentStatus,shipping_status,items:[],totalAmount:130,subtotalAmount:130};
+    const admin=renderToStaticMarkup(createElement(AdminOrderDetails,{order,onClose:()=>{},onConfirm:()=>{}}));
+    const staff=renderToStaticMarkup(createElement(StaffDetails,{order,refresh:()=>{},onError:()=>{},onClose:()=>{}}));
+    const buttons=html=>html.match(/<button\b[^>]*>Confirm Order<\/button>/g)||[];
+    assert.equal(buttons(staff).length,1);
+    assert.deepEqual(buttons(staff),buttons(admin));
+    assert.equal(buttons(staff)[0].includes('disabled=""'),paymentMethod==='ONLINE'&&paymentStatus!=='Paid');
+    assert.ok(!staff.includes('Awaiting payment verification or shipping approval.'));
+   }
   });
   const {default:Orders,operationalOrderDisplay}=await vite.ssrLoadModule('/src/staff/StaffOrders.jsx');
   await t.test('Staff Orders renders Admin-style cards, all status tabs, date filters, totals and read-only payment status',()=>{

@@ -113,8 +113,29 @@ test('Refund UI separates deadline eligibility, customer tracking and admin revi
     assert.match(conversation,/Add pictures/);
     assert.doesNotMatch(messageHtml,/data-action="approve"/);assert.doesNotMatch(messageHtml,/aria-label="Chat sections"/);
     const cancelled={...requested,status:'Cancelled',deliveredAt:null,refundDeadline:null,refund:{...refund,request_type:'cancellation'}};
+    for(const stage of ['Under Review','Awaiting Payment Details','Payment Details Submitted','Refund Processing']){
+      const waiting=renderToStaticMarkup(createElement(Panel,{order:{...cancelled,refund:{...cancelled.refund,stage}},onUpdated:()=>{}}));
+      assert.match(waiting,/No additional form is required/);
+      assert.doesNotMatch(waiting,/data-action="payout-details"/);
+      assert.doesNotMatch(waiting,/name="accountNumber"/);
+      assert.doesNotMatch(waiting,/Submit payment details/);
+    }
     const cancellationAdmin=renderToStaticMarkup(createElement(Panel,{admin:true,order:cancelled,onUpdated:()=>{}}));
-    assert.match(cancellationAdmin,/name="paymentVerified"/);assert.match(cancellationAdmin,/Approve cancellation refund/);
+    assert.match(cancellationAdmin,/name="reference"/);assert.match(cancellationAdmin,/Confirm Refund Sent/);
+    assert.doesNotMatch(cancellationAdmin,/No confirmed receiving account|Record confirmed receiving account|Save confirmed account|name="accountNumber"/);
+    assert.doesNotMatch(cancellationAdmin,/disabled=""[^>]*>Confirm Refund Sent/);
+    assert.doesNotMatch(cancellationAdmin,/Approve cancellation refund/);
+    assert.doesNotMatch(cancellationAdmin,/name="proof"/);
+    const account={method:'GCash',accountName:'Test Customer',accountNumber:'09123456789'};
+    const ready={...cancelled,onlinePaymentDetails:{paymentId:'pay_original',method:'gcash',billingName:'Test Customer',billingPhone:'09999999999'},refund:{...cancelled.refund,payout_details:account,payout_version:2}};
+    const readyHtml=renderToStaticMarkup(createElement(Panel,{admin:true,order:ready,onUpdated:()=>{}}));
+    assert.match(readyHtml,/09123456789/);assert.match(readyHtml,/pay_original/);
+    assert.match(readyHtml,/billing contact is not a verified receiving account/);
+    assert.doesNotMatch(readyHtml,/disabled=""[^>]*>Confirm Refund Sent/);
+    const completed={...ready,refund:{...ready.refund,status:'Completed',stage:'Refund Successful',amount:100,reference:'REFUND-MANUAL-123',completed_at:new Date().toISOString()}};
+    const customerHtml=renderToStaticMarkup(createElement(Panel,{order:completed,onUpdated:()=>{}}));
+    assert.match(customerHtml,/REFUND-MANUAL-123/);
+    assert.doesNotMatch(customerHtml,/Load original payment details/);
     assert.doesNotMatch(cancellationAdmin,/name="returnRequired"/);assert.doesNotMatch(cancellationAdmin,/Reject request/);
     assert.match(renderToStaticMarkup(createElement(Dock,{order:cancelled,onUpdated:()=>{}})),/Chat with admin \/ view return/);
     const drawer=renderToStaticMarkup(createElement(Drawer,{order:requested,onClose:()=>{},initialTab:'Messages',overviewContent:adminOverview,messagesContent:adminMessages}));

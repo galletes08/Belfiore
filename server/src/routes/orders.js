@@ -1,3 +1,5 @@
+import {onlinePaymentDetails} from '../utils/onlinePaymentDetails.js';
+import {payoutDetails} from '../utils/refundWorkflow.js';
 import {staffEvent} from '../utils/staffPermissions.js';
 import {createRefundRouter,ensureRefundSchema} from './refunds.js';
 import {refundDeadline} from '../utils/refunds.js';
@@ -23,7 +25,7 @@ import { storeUploadedImage, usesSupabaseStorage } from '../utils/storage.js';
 import { reserveOrderInventory, releaseOrderInventory, confirmInventoryPayment, expireReservations } from '../utils/inventory.js';
 import { BATCH_SELECT,refreshHarvest,batchOrderEligible } from '../utils/harvest.js';
 import { validateManualDelivery } from '../utils/manualDelivery.js';
-import { wasDispatched, cancellationDecision } from '../utils/cancellation.js';
+import { wasDispatched, cancellationDecision, canCancelPaidOnlineImmediately } from '../utils/cancellation.js';
 import {ensureSystemLogs,recordSystemFailure} from '../utils/systemLogs.js';
 
 import {resolveCheckoutAddress,addressSnapshot} from '../utils/checkout.js';
@@ -88,6 +90,7 @@ const BASE_ORDER_SELECT = `
     o.paymongo_payment_id,
     o.paymongo_payment_intent_id,
     o.paymongo_paid_at,
+    o.paymongo_payment_details,
     o.subtotal_amount,
     o.shipping_fee,
     o.shipping_status,
@@ -229,6 +232,7 @@ function formatOrderRow(row, options = {}) {
     paymongoPaymentId: row.paymongo_payment_id || '',
     paymongoPaymentIntentId: row.paymongo_payment_intent_id || '',
     paymongoPaidAt: row.paymongo_paid_at || null,
+    ...(includeDriverAccessToken?{onlinePaymentDetails:row.paymongo_payment_details||null}:{}),
     subtotalAmount: Number(row.subtotal_amount) > 0 ? Number(row.subtotal_amount) : Number(row.total_amount || 0),
     shippingFee: row.shipping_fee == null ? null : Number(row.shipping_fee),
     shippingStatus: row.shipping_status || 'To be confirmed',
@@ -393,6 +397,7 @@ async function cancelOrderAndRestoreInventory(client, orderId, { reason, cancell
         ELSE cod_status
       END,
       cancel_reason = COALESCE(NULLIF($2, ''), cancel_reason),
+      cancellation_review = CASE WHEN cancellation_review IS NOT NULL THEN cancellation_review || jsonb_build_object('stage','Approved') ELSE NULL END,
       cancelled_by = $3,
       cancelled_at = COALESCE(cancelled_at, NOW()),
       inventory_restored_at = CASE WHEN $4 THEN COALESCE(inventory_restored_at, NOW()) ELSE inventory_restored_at END,
@@ -724,6 +729,26 @@ router.post('/api/orders/lookup', async (req, res) => {
   }
 });
 
+router.post('/api/admin/orders/:id/payment-details',async(req,res)=>{
+  try {
+    const user=verifyRequestToken(req);
+    if(user.role!=='admin')return res.status(403).json({error:'Admin access only'});
+    const id=Number(req.params.id);
+    if(!Number.isSafeInteger(id)||id<=0)return res.status(400).json({error:'Invalid order id'});
+    await ensureOrderAdminColumns();
+    const order=(await pool.query('SELECT * FROM orders WHERE id=$1',[id])).rows[0];
+    if(!order)return res.status(404).json({error:'Order not found'});
+    if(order.payment_method!=='ONLINE'||!order.paymongo_checkout_session_id)return res.status(409).json({error:'No online checkout is recorded for this order.'});
+    const session=await retrievePayMongoCheckoutSession(order.paymongo_checkout_session_id);
+    const payments=Array.isArray(session?.attributes?.payments)?session.attributes.payments:[];
+    const payment=payments.find(value=>value.attributes?.status==='paid'&&(!order.paymongo_payment_id||value.id===order.paymongo_payment_id));
+    const details=onlinePaymentDetails(payment);
+    if(!details)return res.status(409).json({error:'The recorded successful payment could not be found.'});
+    await pool.query('UPDATE orders SET paymongo_payment_details=$2 WHERE id=$1 AND paymongo_checkout_session_id=$3 AND (paymongo_payment_id IS NULL OR paymongo_payment_id=$4)',[id,details,order.paymongo_checkout_session_id,payment.id]);
+    res.set('Cache-Control','no-store').json(await fetchOrderById(id,{includeDriverAccessToken:true}));
+  }catch(error){res.status(error.status||502).json({error:error.status?error.message:'Unable to retrieve the original payment details. Please retry.'});}
+});
+
 router.post('/api/admin/orders/:id/cancellation', async (req, res) => {
   let client;
   try {
@@ -752,6 +777,9 @@ router.post('/api/admin/orders/:id/cancellation', async (req, res) => {
       if (decision.stage === 'Approved') await cancelOrderAndRestoreInventory(client,id,{
         reason:order.cancel_reason,cancelledBy:'Admin',reviewed:true,restock:decision.restock !== false
       });
+    }
+    if (decision.stage === 'Approved' && review.payoutDetails) {
+      await client.query("UPDATE order_refunds SET payout_details=$2,payout_version=1 WHERE order_id=$1 AND request_type='cancellation' AND payout_details IS NULL",[id,review.payoutDetails]);
     }
     const updated = await fetchOrderById(id,{queryClient:client,includeDriverAccessToken:true});
     await client.query('COMMIT');
@@ -811,11 +839,20 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
     await client.query("SELECT set_config('delivery.actor',$1,true),set_config('delivery.notes',$2,true)",
       [`Customer #${authUser.userId}`,reason]);
     let updatedOrder;
-    if (order.status === 'Cancellation Requested') {
+    if (order.status === 'Cancellation Requested'&&!canCancelPaidOnlineImmediately(order)) {
       await client.query('COMMIT');
       return res.json(await fetchOrderById(orderId, { queryClient: client }));
     }
-    if (order.status === 'Pending' && order.payment_status !== 'Paid') {
+    const receivingAccount=order.payment_method==='ONLINE'&&order.payment_status==='Paid'&&req.body?.payoutDetails
+      ? payoutDetails(req.body.payoutDetails):null;
+    if (receivingAccount && req.body.confirmed!==true) throw Object.assign(new Error('Confirm that your receiving account details are correct.'),{status:400});
+    if(canCancelPaidOnlineImmediately(order)) {
+      updatedOrder=await cancelOrderAndRestoreInventory(client,orderId,{reason,cancelledBy:'Customer',reviewed:true});
+      if(receivingAccount){
+        await client.query("UPDATE order_refunds SET payout_details=$2,payout_version=1 WHERE order_id=$1 AND request_type='cancellation' AND payout_details IS NULL",[orderId,receivingAccount]);
+        updatedOrder=await fetchOrderById(orderId,{queryClient:client});
+      }
+    } else if (order.status === 'Pending' && order.payment_status !== 'Paid') {
       updatedOrder = await cancelOrderAndRestoreInventory(client, orderId, {
         reason,
         cancelledBy: 'Customer',
@@ -829,7 +866,7 @@ router.post('/api/orders/:id/cancel', async (req, res) => {
         WHERE id = $1
         `,
         [orderId, reason, {stage:'Under Review',previousStatus:order.status,previousTrackingStatus:order.tracking_status,
-          dispatched:wasDispatched(order),requestedAt:new Date().toISOString()}]
+          dispatched:wasDispatched(order),requestedAt:new Date().toISOString(),...(receivingAccount?{payoutDetails:receivingAccount}:{})}]
       );
       await client.query(`INSERT INTO admin_notifications(event_key,event_type,order_id,title,message)
         VALUES($1,'cancellation_request',$2,'Cancellation Review',$3) ON CONFLICT(event_key) DO NOTHING`,
@@ -911,6 +948,23 @@ router.post('/api/orders/:id/payment/verify', async (req, res) => {
     res.status(error.status || 500).json({ error: error.message || 'Failed to verify online payment' });
   }
 });
+async function completeUnshippedOnlineCancellationRequests() {
+  const pending=await pool.query("SELECT id FROM orders WHERE status='Cancellation Requested' AND payment_method='ONLINE' AND payment_status='Paid'");
+  for(const row of pending.rows){
+    const client=await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const order=(await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[row.id])).rows[0];
+      if(order&&canCancelPaidOnlineImmediately(order)){
+        await client.query("SELECT set_config('delivery.actor','System',true),set_config('delivery.notes','Unshipped paid online cancellation moved to refund pending',true)");
+        await cancelOrderAndRestoreInventory(client,order.id,{reason:order.cancel_reason,cancelledBy:'Customer',auditActor:'System',reviewed:true});
+        if(order.cancellation_review?.payoutDetails)await client.query("UPDATE order_refunds SET payout_details=$2,payout_version=1 WHERE order_id=$1 AND payout_details IS NULL",[order.id,order.cancellation_review.payoutDetails]);
+      }
+      await client.query('COMMIT');
+    }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
+  }
+}
+
 router.get('/api/admin/orders', async (req, res) => {
   try {
     const authUser = verifyRequestToken(req);
@@ -919,6 +973,7 @@ router.get('/api/admin/orders', async (req, res) => {
     }
     await ensureOrderAdminColumns();
     await ensureRidersTable();
+    await completeUnshippedOnlineCancellationRequests();
 
     const result = await pool.query(`
       ${BASE_ORDER_SELECT}

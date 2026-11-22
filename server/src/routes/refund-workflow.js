@@ -125,15 +125,43 @@ export function createRefundWorkflowRouter({ensureOrders,fetchOrder,upload}) {
         event='Return details submitted';
       } else if(action==='payout-details') {
         if(admin)fail('Customer access only',403);
-        need(['Awaiting Payment Details','Payment Details Submitted']);
+        need(refund.request_type==='cancellation'?['Under Review','Awaiting Payment Details','Payment Details Submitted']:['Awaiting Payment Details','Payment Details Submitted']);
         const details=payoutDetails(body);
         if(body.confirmed!==true)fail('Confirm that your account details are correct.');
         if(Number(body.expectedVersion)!==refund.payout_version)fail('Account details changed. Refresh before saving.',409);
         await client.query('UPDATE order_refunds SET payout_details=$2,payout_version=payout_version+1,verified_payout_version=NULL WHERE order_id=$1',[id,details]);
-        await setStage('Payment Details Submitted');
+        if(stage==='Under Review')event='Receiving account submitted';
+        else await setStage('Payment Details Submitted');
       } else {
         requireAdmin();
-        if(action==='approve'||action==='reject') {
+        if(action==='cancellation-account') {
+          if(refund.request_type!=='cancellation')fail('This action is only available for cancellation refunds.',409);
+          need(['Under Review','Awaiting Payment Details','Payment Details Submitted']);
+          if(body.confirmed!==true)fail('Confirm the receiving account with the customer before recording it.');
+          if(Number(body.expectedVersion)!==refund.payout_version)fail('Account details changed. Refresh before saving.',409);
+          const details=payoutDetails(body);
+          await client.query('UPDATE order_refunds SET payout_details=$2,payout_version=payout_version+1,verified_payout_version=NULL WHERE order_id=$1',[id,details]);
+          if(stage==='Under Review')event='Receiving account confirmed by admin';
+          else await setStage('Payment Details Submitted');
+        } else if(action==='complete-cancellation') {
+          if(refund.request_type!=='cancellation')fail('This action is only available for cancellation refunds.',409);
+          need(['Under Review','Awaiting Payment Details','Payment Details Submitted','Refund Processing']);
+          if(order.status!=='Cancelled'||order.payment_status!=='Refund Pending')fail('Refresh this cancellation refund before confirming payment.',409);
+          if(Number(body.payoutVersion)!==refund.payout_version)fail('Refund details changed. Refresh before confirming the refund.',409);
+          if(body.confirmed!==true)fail('Confirm that payment, amount and successful refund transfer were verified.');
+          const shippingRetained=refund.shipping_fee_retained||Boolean(order.delivered_at);
+          const limit=refundLimit(order,shippingRetained);
+          const amount=limit===null?null:refundAmount(body.amount,limit);
+          if(amount===null)fail('Enter a positive refund amount within the refundable total.');
+          if(refund.amount&&Number(refund.amount)!==amount)fail('Use the approved refund amount.',409);
+          const reference=requiredText(body.reference,'Transaction reference',3,200);
+          await client.query(`UPDATE order_refunds SET status='Completed',stage='Refund Successful',amount=$2,reference=$3,
+            reviewed_by=COALESCE(reviewed_by,$4),reviewed_at=COALESCE(reviewed_at,$5),completed_by=$4,completed_at=$5,
+            verified_payout_version=CASE WHEN payout_details IS NOT NULL THEN payout_version ELSE NULL END,return_required=FALSE,shipping_fee_retained=$6 WHERE order_id=$1`,[id,amount,reference,actor,at,shippingRetained]);
+          await client.query("UPDATE orders SET refunded_amount=$2,payment_status=CASE WHEN $2::numeric=total_amount THEN 'Refunded' ELSE 'Paid' END WHERE id=$1",[id,amount]);
+          event='Refund Successful';
+          note='Admin verified the payment, refund amount and successful refund transfer. Reference: '+reference;
+        } else if(action==='approve'||action==='reject') {
           need(['Under Review']);
           const cancellation=refund.request_type==='cancellation';
           note=requiredText(body.note,'Decision explanation');
@@ -156,7 +184,7 @@ export function createRefundWorkflowRouter({ensureOrders,fetchOrder,upload}) {
             const instructions=body.returnRequired?returnInstructions(body.returnInstructions,at):null;
             await client.query(`UPDATE order_refunds SET status='Refund Pending',amount=$2,decision_reason=$3,reviewed_by=$4,reviewed_at=$5,return_required=$6,return_instructions=$7 WHERE order_id=$1`,[id,amount,note,actor,at,body.returnRequired,instructions]);
             await client.query("UPDATE orders SET payment_status='Refund Pending' WHERE id=$1",[id]);
-            await setStage(body.returnRequired?'Awaiting Return':'Awaiting Payment Details');
+            await setStage(body.returnRequired?'Awaiting Return':cancellation&&refund.payout_details?'Payment Details Submitted':'Awaiting Payment Details');
           }
         } else if(action==='update-return-instructions') {
           need(['Awaiting Return']);
@@ -211,7 +239,7 @@ export function createRefundWorkflowRouter({ensureOrders,fetchOrder,upload}) {
       await client.query('UPDATE orders SET updated_at=NOW() WHERE id=$1',[id]);
       if(!admin)await client.query(`INSERT INTO admin_notifications(event_key,event_type,order_id,title,message) VALUES($1,'refund_update',$2,'Refund Update',$3)`,
         [randomUUID(),id,`Order ORD-${String(id).padStart(3,'0')}: ${event}.`]);
-      const result=await fetchOrder(id,{queryClient:client});
+      const result=await fetchOrder(id,{queryClient:client,includeDriverAccessToken:admin});
       await client.query('COMMIT');res.json(result);
     }catch(error){
       if(client)await client.query('ROLLBACK').catch(()=>{});

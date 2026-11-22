@@ -116,7 +116,19 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
    assert.equal((await req(`/api/staff/orders/${pendingOrder}/accept`,{method:'POST',body:{}})).status,200);
    assert.equal((await req(`/api/staff/orders/${pendingOrder}/accept`,{method:'POST',body:{}})).status,409);
    assert.deepEqual((await pool.query('SELECT payment_status,total_amount FROM orders WHERE id=$1',[pendingOrder])).rows[0],before);
-   for(const config of [{payment:'ONLINE',paid:'Pending'},{shipping:'To be confirmed'}]){const n=await order({...config,status:'Pending',accepted:false});assert.equal((await req(`/api/staff/orders/${n}/accept`,{method:'POST',body:{}})).status,409);}
+   const unpaidOnline=await order({payment:'ONLINE',paid:'Pending',status:'Pending',accepted:false});
+   assert.equal((await req(`/api/staff/orders/${unpaidOnline}/accept`,{method:'POST',body:{}})).status,409);
+   for(const config of [{payment:'COD',paid:'Unpaid'},{payment:'ONLINE',paid:'Paid'}]){
+    for(const role of ['staff','admin']){
+     const n=await order({...config,shipping:'To be confirmed',status:'Pending',accepted:false});
+     const before=(await pool.query('SELECT payment_status,total_amount,shipping_status FROM orders WHERE id=$1',[n])).rows[0];
+     const path=role==='staff'?`/api/staff/orders/${n}/accept`:`/api/admin/orders/${n}/confirm`;
+     assert.equal((await req(path,{role,method:'POST',body:{}})).status,200);
+     const after=(await pool.query('SELECT status,payment_status,total_amount,shipping_status FROM orders WHERE id=$1',[n])).rows[0];
+     assert.equal(after.status,'Preparing');delete after.status;assert.deepEqual(after,before);
+     assert.equal((await req(path,{role,method:'POST',body:{}})).status,409);
+    }
+   }
    assert.equal(Number((await pool.query("SELECT COUNT(*) FROM staff_activity WHERE order_id=$1 AND action='Order Accepted'",[pendingOrder])).rows[0].count),1);
   });
   await t.test('Order confirmation records the authenticated Staff or Admin and retains the name snapshot and processing history',async()=>{
@@ -316,6 +328,9 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
    const audit=(await pool.query("SELECT * FROM staff_activity WHERE order_id=$1 AND action='Order Status Updated' ORDER BY id",[n])).rows;assert.equal(audit.length,2);assert.equal(Number(audit[0].staff_id),Number(staffId));assert.deepEqual(audit.map(a=>[a.old_value.status,a.new_value.status]),[['Pending','Preparing'],['Preparing','Out for Delivery']]);assert.ok(audit.every(a=>a.created_at));
    const logs=await req('/api/admin/logs',{role:'admin'});assert.equal(logs.status,200);assert.ok(JSON.stringify(logs.data).includes('Preparing -> Out for Delivery'));assert.ok(JSON.stringify(logs.data).includes('Staff #'+staffId));
    const blocked=await order({payment:'ONLINE',paid:'Pending',status:'Pending',accepted:false});assert.equal((await update(blocked,'Preparing',await version(blocked))).status,409);
+   const awaitingShipping=await order({shipping:'To be confirmed',status:'Pending',accepted:false});
+   assert.equal((await update(awaitingShipping,'Preparing',await version(awaitingShipping))).status,200);
+   assert.equal((await pool.query('SELECT shipping_status FROM orders WHERE id=$1',[awaitingShipping])).rows[0].shipping_status,'To be confirmed');
    const shipping=await order({shipping:'To be confirmed'});assert.equal((await update(shipping,'Out for Delivery',await version(shipping))).status,409);
    const logistics=await order();await pool.query("UPDATE orders SET delivery_mode='logistics',courier_name='LBC',tracking_code='LBC-TEST-STATUS' WHERE id=$1",[logistics]);current=await version(logistics);
    await pool.query('UPDATE orders SET updated_at=clock_timestamp() WHERE id=$1',[logistics]);assert.equal((await update(logistics,'Out for Delivery',current)).status,409,'stale Admin update is rejected');
@@ -332,6 +347,27 @@ test('Operations Staff security and stock/packing integration',{skip:!process.en
    for(const role of ['customer','rider'])assert.equal((await req('/api/staff/inventory/overview',{role})).status,403);
    assert.equal((await req('/api/staff/inventory/overview',{token:''})).status,401);
    assert.ok(!JSON.stringify(staff.data).includes('password_hash'));
+  });
+  await t.test('Two Staff accounts and one Admin retain distinct names for confirmation and processing',async()=>{
+   const second=(await pool.query("INSERT INTO users(first_name,last_name,username,role,status,password_hash,must_change_password) VALUES('Second','Processor','second-processor','staff','active',$1,false) RETURNING id",[hash])).rows[0].id;
+   const secondToken=signed('staff',second);
+   const n=await order({status:'Pending',accepted:false});
+   assert.equal((await req(`/api/staff/orders/${n}/accept`,{method:'POST',body:{confirmedBy:{userId:second}}})).status,200);
+   const original=(await req('/api/staff/orders/overview')).data.find(o=>Number(o.id)===Number(n));
+   assert.equal(Number(original.confirmed_by.userId),Number(staffId));
+   const result=await req(`/api/staff/orders/${n}/delivery`,{token:secondToken,method:'PATCH',body:{deliveryMode:'logistics',courierName:'LBC',trackingCode:'SECOND-PROCESSOR',dispatch:true,expectedUpdatedAt:original.assignment_version}});
+   assert.equal(result.status,200,JSON.stringify(result));
+   const adminPending=await order({status:'Pending',accepted:false});
+   const adminConfirmed=await req(`/api/admin/orders/${adminPending}/confirm`,{role:'admin',method:'POST',body:{}});
+   assert.equal(adminConfirmed.status,200);assert.equal(Number(adminConfirmed.data.confirmedBy.userId),Number(accounts.admin));
+   const processed=(await req('/api/admin/orders',{role:'admin'})).data.find(o=>Number(o.id)===Number(n));
+   assert.deepEqual(processed.confirmedBy,original.confirmed_by);
+   assert.ok(processed.processingHistory.some(e=>e.actor.includes(original.confirmed_by.name)&&e.actor.includes('Staff #'+staffId)));
+   assert.ok(processed.processingHistory.some(e=>e.actor.includes('Second Processor')&&e.actor.includes('Staff #'+second)));
+   await pool.query("UPDATE users SET first_name='Renamed' WHERE id=$1",[second]);
+   const afterRename=(await req('/api/staff/orders/overview')).data.find(o=>Number(o.id)===Number(n));
+   assert.ok(afterRename.processing_history.some(e=>e.actor.includes('Second Processor')));
+   assert.deepEqual(afterRename.confirmed_by,original.confirmed_by);
   });
   await t.test('STAFF-033..034,008,013 reset/deactivation revoke sessions and personal logs cannot be redirected to another user',async()=>{
    const own=await req('/api/staff/activity?userId='+accounts.admin);assert.equal(own.status,200);assert.ok(own.data.rows.some(r=>r.action==='Order Accepted'));assert.ok(own.data.rows.some(r=>r.action==='Stock In'));

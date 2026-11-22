@@ -380,6 +380,13 @@ export async function apiUpdateOrder(id, payload) {
   return data;
 }
 
+export async function apiLoadOnlinePaymentDetails(id) {
+  const res=await fetch(API_URL+'/api/admin/orders/'+id+'/payment-details',{method:'POST',headers:getAuthHeader()});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.error||'Unable to load original payment details');
+  return data;
+}
+
 export async function apiReviewCancellation(id, payload) {
   const res = await fetch(`${API_URL}/api/admin/orders/${id}/cancellation`, {
     method:'POST', headers:{'Content-Type':'application/json',...getAuthHeader()}, body:JSON.stringify(payload)
@@ -432,11 +439,11 @@ export async function apiCustomerOrders(ids) {
   return data;
 }
 
-export async function apiCancelCustomerOrder(id, reason) {
+export async function apiCancelCustomerOrder(id, reason, refundDetails = {}) {
   const res = await fetch(`${API_URL}/api/orders/${id}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getCustomerAuthHeader() },
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({ reason, ...refundDetails }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to cancel order');

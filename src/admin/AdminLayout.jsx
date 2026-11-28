@@ -76,7 +76,7 @@ const navigationGroups = [
 
 function AdminNavigation({ closeMenu }) {
   return (
-    <nav className="flex-1 overflow-y-auto px-3 pb-3" aria-label="Admin navigation">
+    <nav className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Admin navigation">
       {navigationGroups.map((group) => (
         <section key={group.label} className="border-t border-white/[0.09] py-4 first:border-t-0 first:pt-1">
           <h2 className="mb-2 px-2 text-[9px] font-bold uppercase tracking-[0.22em] text-emerald-300">

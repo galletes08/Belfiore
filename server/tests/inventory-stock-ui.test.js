@@ -39,7 +39,7 @@ test('Inventory stock components render optional menu icons and incomplete suppl
   });
   await t.test('Zero, undefined, null and malformed variant collections show setup guidance rather than crashing',()=>{
    for(const variants of [[],undefined,null,{},[null,undefined]]){
-    const html=supply('No variants','unconfigured',variants);assert.match(html,/No active variants available/);assert.match(html,/Manage Variants/);
+    const html=supply('No variants','unconfigured',variants);assert.match(html,/No active variants available/);assert.match(html,/Sizes &amp; Prices/);
     assert.match(html,/disabled=""[^>]*>Confirm Stock Transaction/);
    }
   });

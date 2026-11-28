@@ -12,7 +12,7 @@ const text=(value,max=200)=>{if(typeof value!=='string'||!value.trim()||value.tr
 const integer=(value,min=0)=>{const n=Number(value);if(!['number','string'].includes(typeof value)||String(value).trim()===''||!Number.isSafeInteger(n)||n<min||n>1000000)throw inventoryError('Enter a valid whole quantity',400);return n;};
 async function parent(c,value){const p=(await c.query('SELECT * FROM products WHERE id=$1 FOR UPDATE',[id(value)])).rows[0];if(!p||p.inventory_type!==SUPPLY)throw inventoryError('Gardening supply not found',404);return p;}
 async function addVariant(c,p,b){
- const name=text(b.name),sku=text(b.sku,80);if(!/^[a-z0-9][a-z0-9._-]*$/i.test(sku))throw inventoryError('Use letters, numbers, periods, hyphens or underscores in SKU',400);
+ const name=text(b.name),sku=b.sku==null||b.sku===''?'GS-'+crypto.randomUUID():text(b.sku,80);if(!/^[a-z0-9][a-z0-9._-]*$/i.test(sku))throw inventoryError('Use letters, numbers, periods, hyphens or underscores in SKU',400);
  const price=Number(b.price),unit=b.sellingUnit;if(b.price==null||String(b.price).trim()===''||!Number.isFinite(price)||price<0||price>10000000||Math.abs(Math.round(price*100)-price*100)>0.000001)throw inventoryError('Enter a valid price with up to two decimal places',400);
  if(!['Pack','Bag','Set'].includes(unit))throw inventoryError('Select Pack, Bag or Set',400);
  const pieces=b.piecesPerUnit==null||b.piecesPerUnit===''?null:integer(b.piecesPerUnit,1);
@@ -65,10 +65,15 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
   if(requestId!=null&&(typeof requestId!=='string'||!/^[a-zA-Z0-9_-]{16,100}$/.test(requestId)))throw inventoryError('Invalid product creation request key',400);
   const key=requestId?`supply-create:${actor(req)}:${requestId}`:null;
   const description=String(req.body.description||'').slice(0,2000);
+  let sizes=null;
+  if(req.body.variants!=null){
+   try{sizes=JSON.parse(req.body.variants);}catch{throw inventoryError('Invalid size entries.',400);}
+   if(!Array.isArray(sizes)||!sizes.length||sizes.length>50)throw inventoryError('Add between 1 and 50 sizes.',400);
+  }
   let fingerprint;
   if(key){
    const imageHash=req.file?crypto.createHash('sha256').update(req.file.buffer||await fs.readFile(req.file.path)).digest('hex'):null;
-   fingerprint=crypto.createHash('sha256').update(JSON.stringify({name,category,description,imageHash,imageType:req.file?.mimetype||null})).digest('hex');
+   fingerprint=crypto.createHash('sha256').update(JSON.stringify({name,category,description,imageHash,imageType:req.file?.mimetype||null,sizes})).digest('hex');
    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
    const previous=(await c.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[key])).rows[0];
    if(previous){
@@ -80,6 +85,17 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
   await inventoryContext(c,{actor:actor(req),reason:'Gardening supply created without opening stock'});
   const image=req.file?await storeUploadedImage(req.file,'products'):null;
   const result=(await c.query(`INSERT INTO products(name,category,tag,description,inventory_type,stock,price,image_url) VALUES($1,$2,'Gardening Supplies',$3,$4,0,0,$5) RETURNING id`,[name,category,description,SUPPLY,image])).rows[0];
+  if(sizes){
+   await c.query("UPDATE products SET supply_stock_model='prepacked' WHERE id=$1",[result.id]);
+   for(const size of sizes){
+    if(!size||typeof size!=='object')throw inventoryError('Invalid size entry.',400);
+    const quantity=integer(size.quantity);
+    const created=await addVariant(c,{id:result.id,supply_stock_model:'prepacked'},{...size,sku:undefined});
+    const variant=(await readSupplyVariants(c,result.id)).find(v=>Number(v.id)===Number(created.id));
+    await c.query('UPDATE supply_stock_pools SET stock=$2 WHERE id=$1',[variant.pool_id,quantity]);
+    await supplyMovement(c,{productId:result.id,variant,before:0,after:quantity,beforeReserved:0,afterReserved:0,action:'Stock Initialized',reason:'Verified opening inventory',actor:actor(req)});
+   }
+  }
   if(req.inventoryUser.role==='staff')await staffEvent(c,req.operationsUser,'Product Added',{productId:result.id,newValue:{name,type:SUPPLY},reason:'Staff-created gardening supply'});
   if(key)await c.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4::jsonb)',[key,actor(req),fingerprint,JSON.stringify(result)]);
   return result;
@@ -98,6 +114,13 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
   const fingerprint=crypto.createHash('sha256').update(JSON.stringify({productId:p.id,...req.body})).digest('hex');
   if(key){const old=(await c.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[key])).rows[0];if(old){if(old.fingerprint!==fingerprint)throw inventoryError('Request key belongs to another variant.');return old.response;}}
   const result=await addVariant(c,p,req.body);
+  if(req.body.openingQuantity!=null&&String(req.body.openingQuantity).trim()!==''){
+   if(p.supply_stock_model!=='prepacked')throw inventoryError('Record shared opening stock through Stock In / Out.',400);
+   const quantity=integer(req.body.openingQuantity,req.inventoryUser.role==='staff'?1:0);
+   const variant=(await readSupplyVariants(c,p.id)).find(v=>Number(v.id)===Number(result.id));
+   await c.query('UPDATE supply_stock_pools SET stock=$2 WHERE id=$1',[variant.pool_id,quantity]);
+   await supplyMovement(c,{productId:p.id,variant,before:0,after:quantity,beforeReserved:0,afterReserved:0,action:'Stock Initialized',reason:'Verified opening inventory',actor:actor(req)});
+  }
   if(req.inventoryUser.role==='staff')await staffEvent(c,req.operationsUser,'Variant Added',{productId:p.id,newValue:{variantId:result.id,sku:req.body.sku}});
   if(key)await c.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4)',[key,actor(req),fingerprint,result]);return result;
  }));
@@ -124,14 +147,15 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
   const unit=b.sellingUnit??v.selling_unit,pieces=b.piecesPerUnit==null?v.pieces_per_unit:b.piecesPerUnit===''?null:integer(b.piecesPerUnit,1),weight=b.weightKg==null?v.weight_kg:b.weightKg===''?null:Number(b.weightKg);
   if(!['Pack','Bag','Set'].includes(unit)||unit==='Bag'&&(!Number.isFinite(weight)||weight<=0)||unit!=='Bag'&&!pieces)throw inventoryError('Specify a valid selling unit and package size',400);
   if(weight!=null&&(!Number.isFinite(weight)||weight<=0||weight>10000))throw inventoryError('Invalid package weight',400);
-  const packagingChanged=unit!==v.selling_unit||pieces!==v.pieces_per_unit||weight!==v.weight_kg;
-  if(packagingChanged&&(v.stock!=null||(await c.query('SELECT 1 FROM order_items WHERE variant_id=$1 LIMIT 1',[v.id])).rowCount))throw inventoryError('Package conversion cannot change after stock initialization or orders. Add a separately identified variant.');
+  const packagingChanged=unit!==v.selling_unit||pieces!==(v.pieces_per_unit==null?null:Number(v.pieces_per_unit))||weight!==(v.weight_kg==null?null:Number(v.weight_kg));
+  const prepackedCorrection=p.supply_stock_model==='prepacked'&&unit===v.selling_unit;
+  if(packagingChanged&&!prepackedCorrection&&(v.stock!=null||(await c.query('SELECT 1 FROM order_items WHERE variant_id=$1 LIMIT 1',[v.id])).rowCount))throw inventoryError('Changing the selling unit or shared stock conversion requires a new size. Pieces per pack can be corrected for separately packed stock.');
   if(p.supply_stock_model==='shared'&&!pieces)throw inventoryError('Shared stock requires pieces per unit',400);
   await c.query('UPDATE supply_variants SET sku=$2,selling_unit=$3,pieces_per_unit=$4,weight_kg=$5,stock_factor=$6 WHERE id=$1',[v.id,sku,unit,pieces,weight,p.supply_stock_model==='shared'?pieces:1]);
   if(v.pool_id&&p.supply_stock_model==='prepacked')await c.query('UPDATE supply_stock_pools SET unit=$2 WHERE id=$1',[v.pool_id,unit]);
   const image=req.file?await storeUploadedImage(req.file,'products'):v.image_url;
   await c.query(`UPDATE supply_variants SET name=$2,price=$3,low_stock_threshold=$4,image_url=$5,archived_at=CASE WHEN $6 THEN COALESCE(archived_at,clock_timestamp()) ELSE NULL END WHERE id=$1`,[v.id,text(b.name??v.name),price,integer(b.lowStockThreshold??v.low_stock_threshold),image,archived]);
-  await supplyMovement(c,{productId:p.id,variant:v,before:v.stock??0,after:v.stock??0,beforeReserved:v.pool_reserved??0,afterReserved:v.pool_reserved??0,action:archived?'Variant Archived':'Product Updated',reason:text(b.reason||'Variant metadata updated'),actor:actor(req)});return {id:v.id};
+  await supplyMovement(c,{productId:p.id,variant:v,before:v.stock??0,after:v.stock??0,beforeReserved:v.pool_reserved??0,afterReserved:v.pool_reserved??0,action:archived?'Variant Archived':'Product Updated',reason:packagingChanged?`Package corrected: ${v.pieces_per_unit??v.weight_kg} to ${pieces??weight} per ${unit}; pack balance unchanged. ${text(b.reason||'Variant metadata updated')}`:text(b.reason||'Variant metadata updated'),actor:actor(req)});return {id:v.id};
  }));
  registerSupplyStock(router,{admin,actor});
 }

@@ -103,6 +103,7 @@ export default function ProductDetail({ onAddToCart, cartItems = [] }) {
 
   useEffect(() => {
     setQuantity(1);
+    setSelectedVariantId('');
     setAddedMessage("");
   }, [id]);
 
@@ -145,6 +146,7 @@ export default function ProductDetail({ onAddToCart, cartItems = [] }) {
     setTimeout(() => setAddedMessage(""), 1500);
   };
 
+
   return (
     <div className="bg-[linear-gradient(180deg,#f8faf9_0%,#f2f6f4_45%,#eef3f1_100%)] px-6 py-10">
       <div className="mx-auto max-w-7xl">
@@ -168,27 +170,27 @@ export default function ProductDetail({ onAddToCart, cartItems = [] }) {
           ) : null}
 
           <div className={`grid gap-6 ${isOrderView ? "xl:grid-cols-[0.82fr_1.18fr]" : "md:grid-cols-[1.05fr_0.95fr]"}`}>
-          <div className="overflow-hidden rounded-2xl border border-gray-200 bg-[linear-gradient(180deg,#eef7ef_0%,#f8fbf8_100%)] shadow-sm">
+          <div className={`${isSupply && !isOrderView ? 'aspect-[23/20] self-start' : ''} overflow-hidden rounded-2xl border border-gray-200 bg-[linear-gradient(180deg,#eef7ef_0%,#f8fbf8_100%)] shadow-sm`}>
             <img
               src={displayImage}
               onError={e => { if (!e.currentTarget.src.endsWith('/product-placeholder.svg')) e.currentTarget.src = '/product-placeholder.svg'; }}
               alt={product.name}
-              className={`w-full object-cover ${isOrderView ? "h-[260px] sm:h-[320px] xl:h-[360px]" : "h-full min-h-[340px]"}`}
+              className={`block w-full object-cover ${isOrderView ? "h-[260px] sm:h-[320px] xl:h-[360px]" : isSupply ? "h-full" : "h-full min-h-[340px]"}`}
             />
           </div>
 
           <div className="flex flex-col">
-            <span className={`w-fit rounded-full px-3 py-1 text-xs font-semibold ring-1 ${badgeStyles[tagKey]}`}>
-              {getDisplayTag(product.tag, product.category).toUpperCase()}
+            <span className={`w-fit rounded-full px-3 py-1 text-xs font-semibold ring-1 ${isSupply?badgeStyles.green:badgeStyles[tagKey]}`}>
+              {isSupply?'GARDENING SUPPLIES':getDisplayTag(product.tag, product.category).toUpperCase()}
             </span>
 
             <h1 className="mt-3 text-3xl font-bold text-gray-900">{customerProductName}</h1>
-            {isSupply&&<label className="mt-4 block text-sm font-medium text-gray-700">Choose variant<select className="mt-2 w-full rounded-xl border border-gray-200 p-3" value={String(selectedVariant?.id||'')} onChange={e=>{setSelectedVariantId(e.target.value);setQuantity(1);}}>{product.variants?.map(v=><option key={v.id} value={v.id}>{v.name} | {formatPhp(v.price)} / {v.selling_unit} | {v.available_stock} available | {v.status}</option>)}</select><span className="mt-2 block text-xs">{selectedVariant?.sku} | {selectedVariant?.pieces_per_unit?`${selectedVariant.pieces_per_unit} pieces / ${selectedVariant.selling_unit}`:`${selectedVariant?.weight_kg||0} kg / bag`} | {availableStock} {selectedVariant?.selling_unit} available</span></label>}
+            {isSupply&&<fieldset className="mt-4"><legend className="text-sm font-medium text-gray-700">{product.category==='Plant Pots'?'Size':'Size / Package'}</legend><div className="mt-2 flex flex-wrap gap-2">{product.variants?.filter(v=>!v.archived_at).map(v=><button key={v.id} type="button" aria-pressed={selectedVariant?.id===v.id} onClick={()=>{setSelectedVariantId(String(v.id));setQuantity(1);setAddedMessage('');}} className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-emerald-700 ${selectedVariant?.id===v.id?'border-emerald-700 bg-emerald-50 text-emerald-700':'border-gray-300 bg-white text-gray-700 hover:border-emerald-700'}`}>{v.name}</button>)}</div>{selectedVariant&&<p className="mt-2 text-xs text-gray-600">{selectedVariant.selling_unit==='Bag'?`${selectedVariant.weight_kg} kg per bag`:`${selectedVariant.pieces_per_unit} pieces per ${selectedVariant.selling_unit.toLowerCase()}`} ? {availableStock} {selectedVariant.selling_unit.toLowerCase()}s available</p>}</fieldset>}
             {product.inventoryType === 'succulent' && <p className="mt-1 font-mono text-sm text-gray-500">{product.productCode}</p>}
             {customerProductDescription ? <p className="mt-2 text-sm text-gray-600">{customerProductDescription}</p> : null}
 
             <div className={`${isOrderView ? "mt-5 rounded-2xl border border-emerald-100 bg-emerald-50/60 p-4" : "mt-5"}`}>
-              <p className="text-3xl font-bold text-emerald-700">{formatPhp(numericPrice)}</p>
+              <p className="text-3xl font-bold text-emerald-700">{formatPhp(numericPrice)}{isSupply&&<span className="ml-2 text-base font-normal text-gray-500">/ {selectedVariant?.selling_unit?.toLowerCase()||'pack'}</span>}</p>
               {isAquaponics ? (
                 <p className={"mt-2 text-sm font-medium " + (product.inventoryType === 'edible' && product.stock <= product.lowStockThreshold ? "text-rose-600" : "text-gray-600")}>
                   Available stock: {product.stock} {isAquaponics ? 'packs · 1 Pack = 400g' : 'individual plant'}

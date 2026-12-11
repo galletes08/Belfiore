@@ -24,8 +24,6 @@ const STATUS_FILTERS = [
   { key: 'Delivered', label: 'Delivered' },
 ];
 
-const TRACKING_STATUS_OPTIONS = ['Pending', 'Preparing', 'Packed', 'In Transit', 'Out for Delivery', 'Delivered', 'Cancelled'];
-
 const emptyForm = {
   status: 'Pending',
   deliveryMode: 'rider',
@@ -188,17 +186,20 @@ export default function AdminOrders() {
   const handleSave = async (event) => {
     event.preventDefault();
     if (!selectedOrder) return;
-    if (['Delivered','Cancelled'].includes(selectedOrder.status) && form.status !== selectedOrder.status) {
+    const payload = form.deliveryMode === 'logistics'
+      ? {...form, status: selectedOrder.status, trackingStatus: selectedOrder.trackingStatus}
+      : form;
+    if (['Delivered','Cancelled'].includes(selectedOrder.status) && payload.status !== selectedOrder.status) {
       setError('This order has already been completed or cancelled. Close and reopen its details to load the current status.');
       return;
     }
-    if (form.status !== selectedOrder.status && !window.confirm(`Change order status from ${selectedOrder.status} to ${form.status}?`)) return;
+    if (payload.status !== selectedOrder.status && !window.confirm(`Change order status from ${selectedOrder.status} to ${payload.status}?`)) return;
 
     setSaving(true);
     setError('');
 
     try {
-      const updatedOrder = await apiUpdateOrder(selectedOrder.id, form);
+      const updatedOrder = await apiUpdateOrder(selectedOrder.id, payload);
       setOrders((current) => current.map((order) => (order.id === updatedOrder.id ? updatedOrder : order)));
       setSelectedOrder(updatedOrder);
       setForm(orderForm(updatedOrder));
@@ -338,7 +339,7 @@ export default function AdminOrders() {
                   <p className="mt-1 text-sm text-gray-500">{form.deliveryMode==='logistics'?'Courier statuses update automatically when carrier data is available. Enter the courier tracking number to begin.':'Manage rider assignment and the existing delivery workflow.'}</p>
                 </div>
 
-                <OrderStatusSelect value={form.status} onChange={status=>setForm(current=>({...current,status}))} terminal={['Delivered','Cancelled'].includes(selectedOrder.status)}/>
+                {form.deliveryMode === 'rider' && <OrderStatusSelect value={form.status} onChange={status=>setForm(current=>({...current,status}))} terminal={['Delivered','Cancelled'].includes(selectedOrder.status)}/>}
 
                 {selectedOrder.status === 'Cancellation Requested' ? (
                   <div className="rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm text-orange-900">
@@ -350,7 +351,7 @@ export default function AdminOrders() {
                   </div>
                 ) : null}
 
-                {form.status === 'Cancelled' ? (
+                {form.deliveryMode === 'rider' && form.status === 'Cancelled' ? (
                   <label className="block">
                     <span className="mb-1 block text-sm font-medium text-gray-700">Cancellation Reason</span>
                     <textarea
@@ -435,25 +436,11 @@ export default function AdminOrders() {
                         className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-700 outline-none focus:border-[#1f5a43]"
                       />
                       <p className="mt-1 text-xs text-gray-500">
-                        A tracking reference does not confirm dispatch. Courier events determine shipment progress.
+                        Save the tracking number to start automatic Track123 updates for order and delivery statuses.
                       </p>
                     </label>
 
-                    <label className="block">
-                      <span className="mb-1 block text-sm font-medium text-gray-700">Delivery Status</span>
-                      <select
-                        value={form.trackingStatus}
-                        disabled={selectedOrder.automaticTracking && form.deliveryMode==='logistics'}
-                        onChange={(event) => setForm((current) => ({ ...current, trackingStatus: event.target.value }))}
-                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-700 outline-none focus:border-[#1f5a43]"
-                      >
-                        {TRACKING_STATUS_OPTIONS.map((option) => (
-                          <option key={option} value={option}>
-                            {option}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+
                   </>
                 )}
                 {form.deliveryMode === 'rider' ? (
@@ -482,11 +469,11 @@ export default function AdminOrders() {
                     <div className="rounded-2xl border border-sky-100 bg-[linear-gradient(180deg,#ffffff_0%,#f7fbff_100%)] px-4 py-3 text-sm text-gray-600">
                       <div className="flex items-center justify-between gap-3">
                         <span>Order status</span>
-                        <span className="font-medium text-gray-900">{form.status}</span>
+                        <span className="font-medium text-gray-900">{selectedOrder.status}</span>
                       </div>
                       <div className="mt-2 flex items-center justify-between gap-3">
                         <span>Delivery status</span>
-                        <span className="font-medium text-gray-900">{form.trackingStatus || 'Pending'}</span>
+                        <span className="font-medium text-gray-900">{selectedOrder.trackingStatus || 'Pending'}</span>
                       </div>
                       <div className="mt-2 flex items-center justify-between gap-3">
                         <span>Payment status</span>

@@ -40,6 +40,11 @@ try {
   await client.query(await fs.readFile(new URL('../src/db/migrations/032_system_order_events.sql',import.meta.url),'utf8'));
   await client.query(await fs.readFile(new URL('../src/db/migrations/033_order_actor_attribution.sql',import.meta.url),'utf8'));
   await client.query(await fs.readFile(new URL('../src/db/migrations/034_online_payment_details.sql',import.meta.url),'utf8'));
+  const idempotencyRequestsApplied=await client.query("SELECT name FROM inventory_schema_migrations WHERE name='035_idempotency_requests'");
+  if(!idempotencyRequestsApplied.rows.length){
+    await client.query(await fs.readFile(new URL('../src/db/migrations/035_idempotency_requests.sql',import.meta.url),'utf8'));
+    await client.query("INSERT INTO inventory_schema_migrations(name) VALUES('035_idempotency_requests')");
+  }
   await client.query('COMMIT');
   console.log('Inventory migration ready. Existing prices and quantities preserved.');
 } catch (error) {

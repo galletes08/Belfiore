@@ -630,7 +630,7 @@ test('PostgreSQL inventory and existing order integration', { skip: !process.env
       try {
         assert.equal((await adjustment(p, 'in', 10, key)).status, 500);
         assert.equal((await productRow(p.id)).stock, 10);
-        assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM inventory_product_requests WHERE request_key=$1', ['harvest:' + key])).rows[0].n, 0);
+        assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1", ['harvest:' + key])).rows[0].n, 0);
       } finally { await pool.query('DROP TRIGGER inventory_test_fail ON inventory_movements; DROP FUNCTION inventory_test_fail_movement()'); }
       assert.equal((await adjustment(p, 'in', 10, key)).body.stock, 20);
     });

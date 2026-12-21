@@ -110,8 +110,8 @@ function findFirstValue(root, keys) {
 }
 
 export function normalizeTrackingStatus(rawStatus) {
-  const status=String(rawStatus||'').trim().toUpperCase().replace(/[- ]/g,'_');
-  if (/^(DELIVERED|DELIVERED_\d+)$/.test(status)) return 'Delivered';
+  const status=String(rawStatus||'').trim().toUpperCase().replace(/[^A-Z0-9]+/g,'_');
+  if (/^(DELIVERED|DELIVERED_\d+|DELIVERY_COMPLETE|COMPLETED)(_|$)/.test(status)) return 'Delivered';
   if (/^(OUT_FOR_DELIVERY|WAITING_DELIVERY)(_|$)/.test(status)) return 'Out for Delivery';
   if (/^(IN_TRANSIT|TRANSIT)(_|$)/.test(status)) return 'In Transit';
   if (/^(PACKED)(_|$)/.test(status)) return 'Packed';
@@ -355,7 +355,10 @@ export async function registerTrack123Tracking({ trackingNumber, courierCode }) 
 
 export async function queryTrack123Tracking({ trackingNumber, courierCode }) {
   const data=await requestTrack123('/tk/v2.1/track/query',{trackNoInfos:[{trackNo:trackingNumber,...(courierCode?{courierCode}:{})}]});
-  const accepted=extractAcceptedContent(data).filter(entry=>String(entry.trackNo||'')===trackingNumber);
+  const accepted=extractAcceptedContent(data).filter(entry=>{
+    const returnedNumber=findFirstString(entry,['trackNo','trackingNumber','tracking_number','track_number','number']);
+    return returnedNumber===trackingNumber;
+  });
   if (!accepted.length) return {trackingNumber,courierCode: courierCode||'',trackingStatus:null,checkpointTime:null,raw:{}};
   return normalizeTrack123Tracking({data:{accepted}}, {trackingNumber,courierCode});
 }

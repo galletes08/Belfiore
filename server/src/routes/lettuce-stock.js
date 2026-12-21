@@ -16,8 +16,8 @@ export function registerLettuceStock(router,admin,actor,{path='/api/admin/invent
    if(req.body.confirmed!==true)throw inventoryError('Confirm that Stock In is quality-checked packaged lettuce, or that Stock Out affects only uncommitted packs.',400);
    const requestKey='lettuce-stock:'+key,owner=actor(req),fingerprint=createHash('sha256').update(JSON.stringify({id,quantity,direction,reason,notes})).digest('hex');
    c=await pool.connect();await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[requestKey]);
-   const receipt=(await c.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[requestKey])).rows[0];
-   if(receipt){if(receipt.actor!==owner||receipt.fingerprint!==fingerprint)throw inventoryError('Stock request key belongs to another transaction.');await c.query('COMMIT');res.set('Idempotency-Replayed','true');return res.json(receipt.response);}
+   const receipt=(await c.query("SELECT * FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1",[requestKey])).rows[0];
+   if(receipt){if(receipt.actor!==owner||receipt.request_hash!==fingerprint)throw inventoryError('Stock request key belongs to another transaction.');await c.query('COMMIT');res.set('Idempotency-Replayed','true');return res.json(receipt.response);}
    const p=(await c.query('SELECT * FROM products WHERE id=$1 FOR UPDATE',[id])).rows[0];
    if(!p||p.inventory_type!=='edible')throw inventoryError('Select a lettuce product.',400);
    if(p.lettuce_stock_model!=='quantity')throw inventoryError('This lettuce balance requires migration/reconciliation before product stock changes.');
@@ -35,7 +35,7 @@ export function registerLettuceStock(router,admin,actor,{path='/api/admin/invent
    await c.query('UPDATE products SET stock=stock+$2 WHERE id=$1',[id,change]);
    await c.query("UPDATE inventory_movements SET notes=$2,previous_physical_stock=$3,new_physical_stock=$4 WHERE id=currval(pg_get_serial_sequence('inventory_movements','id')) AND product_id=$1",[id,notes,before,before+change]);
    const response={message:direction==='in'?'Stock In recorded.':'Stock Out recorded.',productId:id,availableStock:p.stock+change,physicalStock:before+change,reservedStock:p.reserved_stock,allocatedStock:allocated};
-   await c.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4::jsonb)',[requestKey,owner,fingerprint,JSON.stringify(response)]);
+   await c.query("INSERT INTO idempotency_requests(namespace,request_key,actor,request_hash,response) VALUES('inventory',$1,$2,$3,$4::jsonb)",[requestKey,owner,fingerprint,JSON.stringify(response)]);
    if(afterStock)await afterStock(c,req,{productId:id,before:p.stock,after:p.stock+change,reason,notes,direction});
    await c.query('COMMIT');res.json(response);
   }catch(error){if(c)await c.query('ROLLBACK');res.status(error.status||500).json({error:error.status?error.message:'Stock transaction failed; no changes saved.',...(error.reasonCode?{code:error.reasonCode,affectedOrderIds:error.orderIds}:{})});}finally{c?.release();}

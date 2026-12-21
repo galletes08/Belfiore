@@ -43,7 +43,7 @@ export async function checkCheckout({t,pool,request,create,fetch,base}) {
     await account('addresses/'+saved.id,'PATCH',{...home,addressLine:'Changed after order',isDefault:true});await account('addresses/'+saved.id,'DELETE');
     assert.deepEqual((await pool.query('SELECT * FROM orders WHERE id=$1',[id])).rows[0],before);
     assert.equal((await request('/api/orders','POST',payload,'customer')).body.id,id,'Lost-response replay works even after saved-address deletion');
-    assert.equal(Number((await pool.query('SELECT COUNT(*) AS n FROM checkout_requests WHERE customer_id=123 AND request_key=$1',[payload.checkoutRequestId])).rows[0].n),1);
+    assert.equal(Number((await pool.query("SELECT COUNT(*) AS n FROM idempotency_requests WHERE namespace='checkout' AND customer_id=123 AND request_key=$1",[payload.checkoutRequestId])).rows[0].n),1);
   });
   await t.test('New draft addresses need no saved record; online checkout retains actual batch prices and idempotent payment session creation',async()=>{
     const plant=await create('succulent',1,{price:100});

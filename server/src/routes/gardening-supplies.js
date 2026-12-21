@@ -75,9 +75,9 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
    const imageHash=req.file?crypto.createHash('sha256').update(req.file.buffer||await fs.readFile(req.file.path)).digest('hex'):null;
    fingerprint=crypto.createHash('sha256').update(JSON.stringify({name,category,description,imageHash,imageType:req.file?.mimetype||null,sizes})).digest('hex');
    await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[key]);
-   const previous=(await c.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[key])).rows[0];
+   const previous=(await c.query("SELECT * FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1",[key])).rows[0];
    if(previous){
-    if(previous.actor!==actor(req)||previous.fingerprint!==fingerprint)throw inventoryError('This request key belongs to a different product submission. Review your changes.',409);
+    if(previous.actor!==actor(req)||previous.request_hash!==fingerprint)throw inventoryError('This request key belongs to a different product submission. Review your changes.',409);
     if(req.file)removeUploadedFiles?.([req.file]);
     return previous.response;
    }
@@ -97,7 +97,7 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
    }
   }
   if(req.inventoryUser.role==='staff')await staffEvent(c,req.operationsUser,'Product Added',{productId:result.id,newValue:{name,type:SUPPLY},reason:'Staff-created gardening supply'});
-  if(key)await c.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4::jsonb)',[key,actor(req),fingerprint,JSON.stringify(result)]);
+  if(key)await c.query("INSERT INTO idempotency_requests(namespace,request_key,actor,request_hash,response) VALUES('inventory',$1,$2,$3,$4::jsonb)",[key,actor(req),fingerprint,JSON.stringify(result)]);
   return result;
  }));
  router.patch('/api/admin/supplies/:id',admin,upload.single('image'),run(async(c,req)=>{
@@ -112,7 +112,7 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
   if(req.inventoryUser.role==='staff'&&!req.body.requestId)throw inventoryError('A variant creation request key is required.',400);
   const key=req.body.requestId?'supply-variant:'+req.inventoryUser.userId+':'+text(req.body.requestId,100):null;
   const fingerprint=crypto.createHash('sha256').update(JSON.stringify({productId:p.id,...req.body})).digest('hex');
-  if(key){const old=(await c.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[key])).rows[0];if(old){if(old.fingerprint!==fingerprint)throw inventoryError('Request key belongs to another variant.');return old.response;}}
+  if(key){const old=(await c.query("SELECT * FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1",[key])).rows[0];if(old){if(old.request_hash!==fingerprint)throw inventoryError('Request key belongs to another variant.');return old.response;}}
   const result=await addVariant(c,p,req.body);
   if(req.body.openingQuantity!=null&&String(req.body.openingQuantity).trim()!==''){
    if(p.supply_stock_model!=='prepacked')throw inventoryError('Record shared opening stock through Stock In / Out.',400);
@@ -122,7 +122,7 @@ export function registerSupplyRoutes(router,{admin,actor,upload,removeUploadedFi
    await supplyMovement(c,{productId:p.id,variant,before:0,after:quantity,beforeReserved:0,afterReserved:0,action:'Stock Initialized',reason:'Verified opening inventory',actor:actor(req)});
   }
   if(req.inventoryUser.role==='staff')await staffEvent(c,req.operationsUser,'Variant Added',{productId:p.id,newValue:{variantId:result.id,sku:req.body.sku}});
-  if(key)await c.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4)',[key,actor(req),fingerprint,result]);return result;
+  if(key)await c.query("INSERT INTO idempotency_requests(namespace,request_key,actor,request_hash,response) VALUES('inventory',$1,$2,$3,$4)",[key,actor(req),fingerprint,result]);return result;
  }));
  router.patch('/api/admin/supplies/:id/model',creationAccess,run(async(c,req)=>{
   const p=await parent(c,req.params.id),model=req.body.model;
@@ -165,7 +165,7 @@ export function registerSupplyStock(router,{admin,actor,path='/api/admin/supplie
   if(req.inventoryUser.role==='staff'&&req.body.direction==='initial'){const p=await parent(c,req.params.id);if(!await ownsNewSupply(c,req,p.id)||(await c.query('SELECT 1 FROM order_items WHERE product_id=$1 LIMIT 1',[p.id])).rowCount)throw inventoryError('Opening stock requires a newly created Staff product.',403);}
   if(req.inventoryUser.role==='staff'&&(!['initial','in','out'].includes(req.body.direction)||!(req.body.direction==='initial'?['Initial Stock']:req.body.direction==='in'?['Stock In']:['Damaged','Disposal / Spoiled']).includes(req.body.reason)||String(req.body.notes||'').trim().length<3))throw inventoryError('Staff may record normal Stock In or disposal/damage with a short note only.',403);
   const p=await parent(c,req.params.id),b=req.body,key=`${req.inventoryUser.userId}:${text(b.requestId,100)}`,hash=crypto.createHash('sha256').update(JSON.stringify(b)).digest('hex');
-  const previous=(await c.query('SELECT * FROM supply_stock_requests WHERE request_key=$1',[key])).rows[0];if(previous){if(previous.payload_hash!==hash)throw inventoryError('Retry key already belongs to a different movement');return previous.response;}
+  const previous=(await c.query("SELECT * FROM idempotency_requests WHERE namespace='supply_stock' AND request_key=$1",[key])).rows[0];if(previous){if(previous.request_hash!==hash)throw inventoryError('Retry key already belongs to a different movement');return previous.response;}
   if(p.archived_at||p.supply_stock_model==='unconfigured')throw inventoryError('Restore the product and explicitly choose its stock model first');
   const v=(await readSupplyVariants(c,p.id)).find(v=>v.id===id(b.variantId));if(!v||v.archived_at||!v.pool_id)throw inventoryError('Select an active configured variant');
   if(!['initial','in','out'].includes(b.direction))throw inventoryError('Invalid stock direction',400);
@@ -177,6 +177,6 @@ export function registerSupplyStock(router,{admin,actor,path='/api/admin/supplie
   await c.query('UPDATE supply_stock_pools SET stock=$2 WHERE id=$1',[v.pool_id,stock]);
   await supplyMovement(c,{productId:p.id,variant:v,before:before.stock??0,after:stock,beforeReserved:before.reserved_stock,afterReserved:before.reserved_stock,action:b.direction==='initial'?'Stock Initialized':b.direction==='in'?'Stock In':'Stock Out',reason,actor:actor(req)});
   if(afterStock)await afterStock(c,req,{productId:p.id,before:before.stock,after:stock,variantId:v.id,unit:before.unit,reason});
-  const result={variantId:v.id,stock,unit:v.stock_unit};await c.query('INSERT INTO supply_stock_requests(request_key,payload_hash,response) VALUES($1,$2,$3::jsonb)',[key,hash,JSON.stringify(result)]);return result;
+  const result={variantId:v.id,stock,unit:v.stock_unit};await c.query("INSERT INTO idempotency_requests(namespace,request_key,request_hash,response) VALUES('supply_stock',$1,$2,$3::jsonb)",[key,hash,JSON.stringify(result)]);return result;
  }));
 }

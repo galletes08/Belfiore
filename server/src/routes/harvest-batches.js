@@ -31,9 +31,9 @@ export function registerHarvestRoutes(router,admin,actor) {
       client=await pool.connect();
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[requestKey]);
-      const old=(await client.query('SELECT * FROM inventory_product_requests WHERE request_key=$1',[requestKey])).rows[0];
+      const old=(await client.query("SELECT * FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1",[requestKey])).rows[0];
       if(old) {
-        if(old.actor!==actor(req)||old.fingerprint!==fingerprint) throw inventoryError('Request key belongs to a different batch action');
+        if(old.actor!==actor(req)||old.request_hash!==fingerprint) throw inventoryError('Request key belongs to a different batch action');
         await client.query('COMMIT');res.set('Idempotency-Replayed','true');return res.json(old.response);
       }
       const product=(await client.query('SELECT * FROM products WHERE id=$1 FOR UPDATE',[productId])).rows[0];
@@ -92,7 +92,7 @@ export function registerHarvestRoutes(router,admin,actor) {
         stock:updatedProduct.stock,reservedStock:updatedProduct.reserved_stock,name:updatedProduct.name,price:Number(updatedProduct.price),
         status:updatedProduct.stock===0?'Out of Stock':updatedProduct.stock<=updatedProduct.low_stock_threshold?'Low Stock':'Available',
         adjustment:{previousAvailable:product.stock,newAvailable:updatedProduct.stock,previousRecorded:physicalBefore,newRecorded:(await readHarvest(client,productId)).reduce((sum,b)=>sum+b.physical_stock,0)}};
-      await client.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4::jsonb)',[requestKey,actor(req),fingerprint,JSON.stringify(response)]);
+      await client.query("INSERT INTO idempotency_requests(namespace,request_key,actor,request_hash,response) VALUES('inventory',$1,$2,$3,$4::jsonb)",[requestKey,actor(req),fingerprint,JSON.stringify(response)]);
       await client.query('COMMIT');res.json(response);
     }catch(error){if(client)await client.query('ROLLBACK');res.status(error.status||500).json({error:error.message});}
     finally{client?.release();}

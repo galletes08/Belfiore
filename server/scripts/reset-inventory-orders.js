@@ -6,7 +6,7 @@ if (!process.argv.includes('--confirm-all')) {
   await pool.end();
   process.exit(1);
 }
-const tables = ['orders', 'products', 'order_items', 'inventory_movements', 'inventory_reservations', 'inventory_product_requests', 'order_rider_assignments'];
+const tables = ['orders', 'products', 'order_items', 'inventory_movements', 'inventory_reservations', 'idempotency_requests', 'order_rider_assignments'];
 const client = await pool.connect();
 try {
   await client.query('BEGIN');
@@ -20,7 +20,7 @@ try {
   const filename = `inventory-orders-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
   await fs.writeFile(new URL(filename, directory), JSON.stringify(backup, null, 2), { flag: 'wx' });
   // Do not reuse IDs: older external checkout sessions must never point to new test orders.
-  for (const table of ['inventory_movements', 'inventory_reservations', 'inventory_product_requests', 'order_items', 'order_rider_assignments', 'orders', 'products']) {
+  for (const table of ['inventory_movements', 'inventory_reservations', 'idempotency_requests', 'order_items', 'order_rider_assignments', 'orders', 'products']) {
     await client.query(`DELETE FROM ${table}`);
   }
   const counts = (await client.query(`SELECT (SELECT COUNT(*)::int FROM products) AS products,

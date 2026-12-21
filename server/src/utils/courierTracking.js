@@ -28,11 +28,11 @@ export async function syncCourierOrder(id,db=pool) {
     const next=carrierTransition(fresh,tracking);
     await client.query("SELECT set_config('delivery.actor','Courier tracking service',true),set_config('delivery.notes','Status supplied by carrier tracking',true)");
     if(next) {
-      await client.query(`UPDATE orders SET status=$2,tracking_status=$3,
+      await client.query(`UPDATE orders SET status=$2,tracking_status=$3,track123_tracking_id=COALESCE(NULLIF($5,''),track123_tracking_id),
         status_updated_at=CASE WHEN status IS DISTINCT FROM $2 OR tracking_status IS DISTINCT FROM $3 THEN NOW() ELSE status_updated_at END,
         cod_status=CASE WHEN payment_method='COD' AND $3='Delivered' AND cod_status<>'Remitted' THEN 'Remittance Pending' ELSE cod_status END,
         track123_last_checkpoint_at=COALESCE($4::timestamptz,track123_last_checkpoint_at),track123_last_synced_at=NOW(),updated_at=NOW() WHERE id=$1`,
-      [id,next.status,next.trackingStatus,tracking.checkpointTime]);
+      [id,next.status,next.trackingStatus,tracking.checkpointTime,tracking.trackingId||'']);
     } else await client.query('UPDATE orders SET track123_last_synced_at=NOW() WHERE id=$1',[id]);
     await client.query(`INSERT INTO order_courier_tracking(order_id,tracking_number,updates) VALUES($1,$2,$3::jsonb)
       ON CONFLICT(order_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number,updates=EXCLUDED.updates,synced_at=clock_timestamp()`,[id,order.tracking_code,JSON.stringify(tracking.updates||[])]);

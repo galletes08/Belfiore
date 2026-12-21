@@ -380,6 +380,17 @@ export async function apiUpdateOrder(id, payload) {
   return data;
 }
 
+export async function apiSyncTrack123(id) {
+  const res = await fetch(`${API_URL}/api/admin/orders/${encodeURIComponent(id)}/track123/sync`, {
+    method: 'POST',
+    headers: getAuthHeader(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to sync Track123 tracking');
+  notifyOperationsChanged();
+  return data;
+}
+
 export async function apiLoadOnlinePaymentDetails(id) {
   const res=await fetch(API_URL+'/api/admin/orders/'+id+'/payment-details',{method:'POST',headers:getAuthHeader()});
   const data=await res.json().catch(()=>({}));

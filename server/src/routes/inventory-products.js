@@ -125,9 +125,9 @@ export function registerInventoryRoutes(router, { upload, ensureTypeId, mapProdu
       await client.query('BEGIN');
       if (requestKey) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [requestKey]);
-        const previous = (await client.query('SELECT * FROM inventory_product_requests WHERE request_key=$1', [requestKey])).rows[0];
+        const previous = (await client.query("SELECT * FROM idempotency_requests WHERE namespace='inventory' AND request_key=$1", [requestKey])).rows[0];
         if (previous) {
-          if (previous.actor !== actor(req) || previous.fingerprint !== fingerprint) throw inventoryError('This upload request key belongs to a different submission. Select the files again.', 409);
+          if (previous.actor !== actor(req) || previous.request_hash !== fingerprint) throw inventoryError('This upload request key belongs to a different submission. Select the files again.', 409);
           await client.query('COMMIT');
           removeUploadedFiles(files);
           res.set('Idempotency-Replayed', 'true');
@@ -160,7 +160,7 @@ export function registerInventoryRoutes(router, { upload, ensureTypeId, mapProdu
         products.push({...mapProductRow(row.rows[0]),batches:await readHarvest(client,result.rows[0].id)});
       }
       const response = bulk ? { count: products.length, products } : products[0];
-      if (requestKey) await client.query('INSERT INTO inventory_product_requests(request_key,actor,fingerprint,response) VALUES($1,$2,$3,$4::jsonb)', [requestKey, actor(req), fingerprint, JSON.stringify(response)]);
+      if (requestKey) await client.query("INSERT INTO idempotency_requests(namespace,request_key,actor,request_hash,response) VALUES('inventory',$1,$2,$3,$4::jsonb)", [requestKey, actor(req), fingerprint, JSON.stringify(response)]);
       await client.query('COMMIT');
       res.status(201).json(response);
     } catch (error) {

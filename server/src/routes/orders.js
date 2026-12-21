@@ -442,8 +442,8 @@ router.post('/api/orders', (req,res,next)=>{
       checkoutKey=String(req.body.checkoutRequestId);if(!/^[a-zA-Z0-9-]{16,100}$/.test(checkoutKey))return res.status(400).json({error:'Invalid checkout request ID'});
       checkoutHash=createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
       await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['checkout:'+authUser.userId+':'+checkoutKey]);
-      const previous=(await client.query('SELECT * FROM checkout_requests WHERE customer_id=$1 AND request_key=$2',[authUser.userId,checkoutKey])).rows[0];
-      if(previous){if(previous.payload_hash!==checkoutHash)return res.status(409).json({error:'Checkout request changed. Review your order before submitting again.'});return res.status(201).json(previous.response);}
+      const previous=(await client.query("SELECT * FROM idempotency_requests WHERE namespace='checkout' AND customer_id=$1 AND request_key=$2",[authUser.userId,checkoutKey])).rows[0];
+      if(previous){if(previous.request_hash!==checkoutHash)return res.status(409).json({error:'Checkout request changed. Review your order before submitting again.'});return res.status(201).json(previous.response);}
     }
     if(req.body?.deliveryAddress||req.body?.savedAddressId){
       const a=await resolveCheckoutAddress(client,authUser?.userId,req.body);structuredAddress=a;
@@ -692,7 +692,7 @@ router.post('/api/orders', (req,res,next)=>{
       shippingStatus: order.shipping_status,
       createdAt: order.created_at,
     };
-    if(checkoutKey)await client.query('INSERT INTO checkout_requests(customer_id,request_key,payload_hash,order_id,response) VALUES($1,$2,$3,$4,$5::jsonb)',[authUser.userId,checkoutKey,checkoutHash,order.id,JSON.stringify(response)]);
+    if(checkoutKey)await client.query("INSERT INTO idempotency_requests(namespace,customer_id,request_key,request_hash,order_id,response) VALUES('checkout',$1,$2,$3,$4,$5::jsonb)",[authUser.userId,checkoutKey,checkoutHash,order.id,JSON.stringify(response)]);
     await client.query('COMMIT');
     res.status(201).json(response);
   } catch (error) {
@@ -1306,7 +1306,16 @@ export async function updateOrderHandler(req,res) {
       : null;
 
     let finalStatus = status;
-    let finalTrackingStatus = trackingStatus || (deliveryMode==='logistics' ? existing.tracking_status : null) || deriveTrackingStatus(status);
+    // When Track123 is active, the carrier is the source of truth for a
+    // logistics delivery status. Do not let a stale/manual form value (for
+    // example, "Preparing") overwrite the last carrier status.
+    const automaticCarrierTracking = deliveryMode === 'logistics' && isTrack123Configured();
+    // Adding a tracking number starts a Track123 sync, but it must not make an
+    // order move backwards from its current fulfillment state. Track123 will
+    // replace this value with the carrier status once the first sync returns.
+    let finalTrackingStatus = automaticCarrierTracking
+      ? (existing.tracking_status || 'Pending')
+      : (trackingStatus || (deliveryMode==='logistics' ? existing.tracking_status : null) || deriveTrackingStatus(status));
     if (deliveryMode === 'logistics') {
       const issue=validateManualDelivery(finalStatus,finalTrackingStatus,existing.tracking_status);
       if(issue)return res.status(409).json({error:issue});

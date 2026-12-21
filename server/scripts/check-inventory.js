@@ -6,7 +6,7 @@ try {
     to_regclass('inventory_schema_migrations') IS NOT NULL AS migration_ledger,
     to_regclass('inventory_reservations') IS NOT NULL AS reservations,
     to_regclass('inventory_movements') IS NOT NULL AS movements,
-    to_regclass('inventory_product_requests') IS NOT NULL AS retry_protection,
+    to_regclass('idempotency_requests') IS NOT NULL AS retry_protection,
     to_regclass('harvest_batches') IS NOT NULL AS harvest_batches,
     to_regprocedure('harvest_order_sellable(bigint)') IS NOT NULL AS harvest_order_validation`);
   console.log(JSON.stringify(result.rows[0]));

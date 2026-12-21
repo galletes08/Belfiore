@@ -11,7 +11,7 @@ import NotificationBell from './NotificationBell';
 import OrderMoreMenu from './OrderMoreMenu';
 import { orderSummary, filterOrders } from '../utils/orderDisplay';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { apiAdminOrders, apiAdminRiders, apiConfirmCodRemittance, apiConfirmOrder, apiUpdateOrder, apiReadNotification } from '../api/client';
+import { apiAdminOrders, apiAdminRiders, apiConfirmCodRemittance, apiConfirmOrder, apiSyncTrack123, apiUpdateOrder, apiReadNotification } from '../api/client';
 
 const STATUS_FILTERS = [
   { key: 'All', label: 'All' },
@@ -79,6 +79,7 @@ export default function AdminOrders() {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [syncingOrderId, setSyncingOrderId] = useState(null);
   const [confirmingOrderId, setConfirmingOrderId] = useState(null);
   const [remittingOrderId, setRemittingOrderId] = useState(null);
 
@@ -207,6 +208,22 @@ export default function AdminOrders() {
       setError(err.message || 'Failed to update order');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTrack123Sync = async () => {
+    if (!selectedOrder?.id || !form.trackingCode) return;
+    setSyncingOrderId(selectedOrder.id);
+    setError('');
+    try {
+      const updatedOrder = await apiSyncTrack123(selectedOrder.id);
+      setOrders((current) => current.map((order) => (order.id === updatedOrder.id ? updatedOrder : order)));
+      setSelectedOrder(updatedOrder);
+      setForm(orderForm(updatedOrder));
+    } catch (err) {
+      setError(err.message || 'Track123 synchronization failed');
+    } finally {
+      setSyncingOrderId(null);
     }
   };
 
@@ -486,6 +503,15 @@ export default function AdminOrders() {
                         </div>
                       ) : null}
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={syncingOrderId === selectedOrder.id || saving || !form.trackingCode}
+                      onClick={handleTrack123Sync}
+                      className="w-full rounded-xl border border-emerald-700 px-4 py-3 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {syncingOrderId === selectedOrder.id ? 'Syncing Track123...' : 'Sync Track123 Now'}
+                    </button>
 
                     {selectedOrder.paymentMethod === 'COD' && selectedOrder.codStatus === 'Remittance Pending' ? (
                       <button
